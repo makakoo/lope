@@ -15,24 +15,11 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
 const BUILTINS: [&str; 5] = ["aider", "claude", "codex", "gemini", "opencode"];
-const AUTO: [&str; 10] = [
-    "vibe",
-    "ollama",
-    "goose",
-    "interpreter",
-    "llama-cpp",
-    "gh-copilot",
-    "amazon-q",
-    "pi",
-    "qwen",
-    "agy",
-];
+const AUTO: [&str; 10] =
+    ["vibe", "ollama", "goose", "interpreter", "llama-cpp", "gh-copilot", "amazon-q", "pi", "qwen", "agy"];
 
 fn names(cfg: &LopeCfg) -> Vec<String> {
-    cfg.validators
-        .iter()
-        .filter_map(|v| v.as_str().map(str::to_string))
-        .collect()
+    cfg.validators.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
 }
 
 fn pname(p: &Value) -> Option<&str> {
@@ -44,10 +31,7 @@ fn source(name: &str, cfg: &LopeCfg) -> String {
         return "(built-in)".into();
     }
     if let Some(p) = cfg.providers.iter().find(|p| pname(p) == Some(name)) {
-        return format!(
-            "(custom {})",
-            p.get("type").map(config::py_str).unwrap_or_else(|| "?".into())
-        );
+        return format!("(custom {})", p.get("type").map(config::py_str).unwrap_or_else(|| "?".into()));
     }
     if AUTO.contains(&name) {
         return "(auto)".into();
@@ -56,9 +40,7 @@ fn source(name: &str, cfg: &LopeCfg) -> String {
 }
 
 fn known(name: &str, cfg: &LopeCfg) -> bool {
-    BUILTINS.contains(&name)
-        || cfg.providers.iter().any(|p| pname(p) == Some(name))
-        || AUTO.contains(&name)
+    BUILTINS.contains(&name) || cfg.providers.iter().any(|p| pname(p) == Some(name)) || AUTO.contains(&name)
 }
 
 fn repr(s: &str) -> String {
@@ -77,9 +59,7 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
     let path = config::default_path();
     let loaded = config::load(&path);
     if let Some(c) = &loaded {
-        if c.validators.iter().any(|v| !v.is_string())
-            || c.providers.iter().any(|p| !p.is_object())
-        {
+        if c.validators.iter().any(|v| !v.is_string()) || c.providers.iter().any(|p| !p.is_object()) {
             return Native::Delegate("unusual config shape".into());
         }
     }
@@ -94,17 +74,12 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
         .flatten()
         .map(|v| v.map(|s| s.to_string_lossy().into_owned()).collect())
         .or_else(|| {
-            m.try_get_one::<std::ffi::OsString>("name")
-                .ok()
-                .flatten()
-                .map(|s| vec![s.to_string_lossy().into_owned()])
+            m.try_get_one::<std::ffi::OsString>("name").ok().flatten().map(|s| vec![s.to_string_lossy().into_owned()])
         })
         .unwrap_or_default();
     let sub_name = sub.unwrap_or("list");
     if !matches!(sub_name, "add" | "test" | "health")
-        && args
-            .iter()
-            .any(|a| a.chars().any(|c| c.is_control() || c == '\\' || c == '\'' || c == '"'))
+        && args.iter().any(|a| a.chars().any(|c| c.is_control() || c == '\\' || c == '\'' || c == '"'))
     {
         return Native::Delegate("name needs Python repr".into());
     }
@@ -147,10 +122,7 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
             if let Some(p) = primary {
                 if !n.contains(&p) {
                     drop(out);
-                    eprintln!(
-                        "ERROR: --primary {} must be one of the enabled validators.",
-                        repr(&p)
-                    );
+                    eprintln!("ERROR: --primary {} must be one of the enabled validators.", repr(&p));
                     return Native::Exit(2);
                 }
                 cfg.primary = p;
@@ -169,34 +141,24 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
             Native::Exit(0)
         }
         "disable" => {
-            let requested: Vec<String> = args
-                .iter()
-                .map(|n| n.trim().to_string())
-                .filter(|n| !n.is_empty())
-                .collect();
+            let requested: Vec<String> = args.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
             if requested.is_empty() {
                 drop(out);
                 eprintln!("ERROR: no teammate names supplied");
                 return Native::Exit(2);
             }
             let active = names(&cfg);
-            let missing: Vec<&String> =
-                requested.iter().filter(|n| !active.contains(n)).collect();
+            let missing: Vec<&String> = requested.iter().filter(|n| !active.contains(n)).collect();
             if !missing.is_empty() {
                 drop(out);
-                let a = if active.is_empty() {
-                    "(none)".to_string()
-                } else {
-                    active.join(", ")
-                };
+                let a = if active.is_empty() { "(none)".to_string() } else { active.join(", ") };
                 eprintln!(
                     "ERROR: not active: {}.\n       Active: {a}",
                     missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
                 );
                 return Native::Exit(1);
             }
-            cfg.validators
-                .retain(|v| !requested.iter().any(|r| v.as_str() == Some(r)));
+            cfg.validators.retain(|v| !requested.iter().any(|r| v.as_str() == Some(r)));
             if requested.contains(&cfg.primary) {
                 cfg.primary = names(&cfg).first().cloned().unwrap_or_default();
             }
@@ -270,36 +232,21 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
             out.line("-".repeat(40));
             let active = names(&cfg);
             if active.is_empty() {
-                out.line(
-                    "\n  (no active validators yet — add one with `lope team add <name> ...`)",
-                );
+                out.line("\n  (no active validators yet — add one with `lope team add <name> ...`)");
             } else {
                 out.line(format!("\nActive ({}):", active.len()));
                 for n in &active {
                     let marker = if *n == cfg.primary { " ★ primary" } else { "" };
-                    out.line(format!(
-                        "  {} {}{marker}",
-                        ljust_str(n, 22),
-                        source(n, &cfg)
-                    ));
+                    out.line(format!("  {} {}{marker}", ljust_str(n, 22), source(n, &cfg)));
                 }
             }
-            let disabled: Vec<&Value> = cfg
-                .providers
-                .iter()
-                .filter(|p| !active.iter().any(|a| Some(a.as_str()) == pname(p)))
-                .collect();
+            let disabled: Vec<&Value> =
+                cfg.providers.iter().filter(|p| !active.iter().any(|a| Some(a.as_str()) == pname(p))).collect();
             if !disabled.is_empty() {
                 out.line(format!("\nDisabled providers ({}):", disabled.len()));
                 for e in disabled {
-                    let nm = e
-                        .get("name")
-                        .map(config::py_str)
-                        .unwrap_or_else(|| "?".into());
-                    let ty = e
-                        .get("type")
-                        .map(config::py_str)
-                        .unwrap_or_else(|| "?".into());
+                    let nm = e.get("name").map(config::py_str).unwrap_or_else(|| "?".into());
+                    let ty = e.get("type").map(config::py_str).unwrap_or_else(|| "?".into());
                     out.line(format!("  {} ({ty})", ljust_str(&nm, 22)));
                 }
             }
@@ -327,12 +274,7 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
     }
 }
 
-fn team_add(
-    m: &ArgMatches,
-    cfg: &mut LopeCfg,
-    path: &std::path::Path,
-    out: &mut Out,
-) -> Native {
+fn team_add(m: &ArgMatches, cfg: &mut LopeCfg, path: &std::path::Path, out: &mut Out) -> Native {
     let raw_name = scope::os_str(m, "name").unwrap_or_default();
     let name = raw_name.trim().to_string();
     if name.is_empty() {
@@ -351,10 +293,7 @@ fn team_add(
         );
         return Native::Exit(2);
     }
-    if name
-        .chars()
-        .any(|ch| matches!(ch, ' ' | '\t' | '\n' | ',' | ';' | '|'))
-    {
+    if name.chars().any(|ch| matches!(ch, ' ' | '\t' | '\n' | ',' | ';' | '|')) {
         eprintln!("ERROR: name must not contain whitespace or separators");
         return Native::Exit(2);
     }
@@ -385,8 +324,7 @@ fn team_add(
     let disabled = scope::flag(m, "--disabled");
     let primary = scope::flag(m, "--primary");
 
-    let mode_count =
-        usize::from(from_curl.is_some()) + usize::from(url.is_some()) + usize::from(cmd.is_some());
+    let mode_count = usize::from(from_curl.is_some()) + usize::from(url.is_some()) + usize::from(cmd.is_some());
     if mode_count > 1 {
         eprintln!("ERROR: --from-curl, --url, and --cmd are mutually exclusive — pick one.");
         return Native::Exit(2);
@@ -429,16 +367,10 @@ fn team_add(
             }
             let stripped = env_var.replace('_', "");
             if stripped.is_empty() || !stripped.chars().all(|c| c.is_alphanumeric()) {
-                eprintln!(
-                    "ERROR: --key-env {} must be a valid env var name (A-Z, 0-9, _)",
-                    repr(env_var)
-                );
+                eprintln!("ERROR: --key-env {} must be a valid env var name (A-Z, 0-9, _)", repr(env_var));
                 return Native::Exit(2);
             }
-            headers.insert(
-                key_header,
-                Value::String(format!("{key_prefix}${{{env_var}}}")),
-            );
+            headers.insert(key_header, Value::String(format!("{key_prefix}${{{env_var}}}")));
         }
         let mut body = if let Some(bj) = body_json {
             match pyjson::loads(&bj) {
@@ -476,9 +408,7 @@ fn team_add(
         em.insert("body".into(), body);
         em.insert(
             "response_path".into(),
-            Value::String(
-                response_path.unwrap_or_else(|| "choices.0.message.content".into()),
-            ),
+            Value::String(response_path.unwrap_or_else(|| "choices.0.message.content".into())),
         );
         if let Some(w) = wrap {
             em.insert("prompt_wrapper".into(), Value::String(w));
@@ -508,10 +438,7 @@ fn team_add(
         let mut em = Map::new();
         em.insert("name".into(), Value::String(name.clone()));
         em.insert("type".into(), Value::String("subprocess".into()));
-        em.insert(
-            "command".into(),
-            Value::Array(tokens.into_iter().map(Value::String).collect()),
-        );
+        em.insert("command".into(), Value::Array(tokens.into_iter().map(Value::String).collect()));
         if stdin {
             em.insert("stdin".into(), Value::Bool(true));
         }
@@ -548,9 +475,7 @@ fn team_add(
 
     if primary {
         if disabled {
-            eprintln!(
-                "ERROR: cannot set --primary and --disabled together (disabled validators can't be primary)."
-            );
+            eprintln!("ERROR: cannot set --primary and --disabled together (disabled validators can't be primary).");
             return Native::Exit(2);
         }
         cfg.primary = name.clone();
@@ -565,10 +490,7 @@ fn team_add(
     } else {
         "saved (disabled — enable with `lope team add` again without --disabled)"
     };
-    let kind = entry
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("subprocess");
+    let kind = entry.get("type").and_then(Value::as_str).unwrap_or("subprocess");
     out.line(format!("[OK] {name} {status} ({kind})."));
     let n = names(cfg);
     if !n.is_empty() {
@@ -594,10 +516,7 @@ fn team_test(m: &ArgMatches, cfg: &LopeCfg, out: &mut Out) -> Native {
         Err(e) => return Native::Delegate(format!("runtime start failed: {e}")),
     };
 
-    let name = scope::os_str(m, "name")
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let name = scope::os_str(m, "name").unwrap_or_default().trim().to_string();
     if name.is_empty() {
         out.flush();
         eprintln!("ERROR: name required");
@@ -621,25 +540,13 @@ fn team_test(m: &ArgMatches, cfg: &LopeCfg, out: &mut Out) -> Native {
         return Native::Exit(scope::finish(scope, 1));
     };
 
-    let prompt = scope::os_str(m, "prompt")
-        .unwrap_or_else(|| "Say hello in one word.".into());
-    let timeout = m
-        .try_get_one::<i64>("--timeout")
-        .ok()
-        .flatten()
-        .copied()
-        .unwrap_or(60) as f64;
+    let prompt = scope::os_str(m, "prompt").unwrap_or_else(|| "Say hello in one word.".into());
+    let timeout = m.try_get_one::<i64>("--timeout").ok().flatten().copied().unwrap_or(60) as f64;
 
     out.line(format!("[test] {name} ← {}", repr(&prompt)));
     out.flush();
 
-    match invoke_generate(
-        validator.as_ref(),
-        &prompt,
-        timeout,
-        Some(&scope.ctx),
-        Some("team_test"),
-    ) {
+    match invoke_generate(validator.as_ref(), &prompt, timeout, Some(&scope.ctx), Some("team_test")) {
         Err(e) => {
             eprintln!("ERROR: {} failed: {}", repr(&name), fanout::err_text(&e));
             Native::Exit(scope::finish(scope, 1))
@@ -653,10 +560,7 @@ fn team_test(m: &ArgMatches, cfg: &LopeCfg, out: &mut Out) -> Native {
                 out.line("-".repeat(60));
                 out.line(text);
                 out.line("-".repeat(60));
-                out.line(format!(
-                    "[OK] {name} responded ({} chars).",
-                    text.chars().count()
-                ));
+                out.line(format!("[OK] {name} responded ({} chars).", text.chars().count()));
                 out.flush();
                 Native::Exit(scope::finish(scope, 0))
             }
@@ -678,22 +582,11 @@ fn team_health(m: &ArgMatches, cfg: &LopeCfg, out: &mut Out) -> Native {
         Err(e) => return Native::Delegate(format!("runtime start failed: {e}")),
     };
 
-    let timeout_int = m
-        .try_get_one::<i64>("--timeout")
-        .ok()
-        .flatten()
-        .copied()
-        .unwrap_or(30);
+    let timeout_int = m.try_get_one::<i64>("--timeout").ok().flatten().copied().unwrap_or(30);
     let timeout = timeout_int as f64;
     let prompt = "Say OK only.";
 
-    let rows = fanout::fanout_generate(
-        &pool.validators,
-        pool.parallel,
-        prompt,
-        timeout,
-        &scope.ctx,
-    );
+    let rows = fanout::fanout_generate(&pool.validators, pool.parallel, prompt, timeout, &scope.ctx);
     let mut by_name: HashMap<String, (String, String)> = HashMap::new();
     for (n, ans, err) in rows {
         let err_s = err.as_ref().map(fanout::err_text).unwrap_or_default();
@@ -704,20 +597,15 @@ fn team_health(m: &ArgMatches, cfg: &LopeCfg, out: &mut Out) -> Native {
     let mut durations: HashMap<String, f64> = HashMap::new();
     if let Some(recs) = snap.get("records").and_then(Value::as_array) {
         for r in recs {
-            if let (Some(v), Some(d)) = (
-                r.get("validator").and_then(Value::as_str),
-                r.get("duration_seconds").and_then(Value::as_f64),
-            ) {
+            if let (Some(v), Some(d)) =
+                (r.get("validator").and_then(Value::as_str), r.get("duration_seconds").and_then(Value::as_f64))
+            {
                 *durations.entry(v.to_string()).or_insert(0.0) += d;
             }
         }
     }
 
-    let default_lim = Limits {
-        max_chunks: 32,
-        max_calls: 96,
-        max_input_bytes: 16 * 1024 * 1024,
-    };
+    let default_lim = Limits { max_chunks: 32, max_calls: 96, max_input_bytes: 16 * 1024 * 1024 };
 
     let mut results: Vec<Value> = Vec::new();
     for v in &pool.validators {
@@ -733,24 +621,12 @@ fn team_health(m: &ArgMatches, cfg: &LopeCfg, out: &mut Out) -> Native {
             }));
             continue;
         }
-        let (answer, error) = by_name
-            .get(&vname)
-            .cloned()
-            .unwrap_or_else(|| (String::new(), "not scheduled".into()));
+        let (answer, error) = by_name.get(&vname).cloned().unwrap_or_else(|| (String::new(), "not scheduled".into()));
         let elapsed = durations.get(&vname).copied().unwrap_or(0.0);
         let text = lope_providers::pyre::strip(&answer);
         let chars = text.chars().count();
-        let admission = plan_direct(
-            prompt,
-            "team_health",
-            std::slice::from_ref(v),
-            "auto",
-            &default_lim,
-            timeout,
-            true,
-            0,
-        )
-        .json;
+        let admission =
+            plan_direct(prompt, "team_health", std::slice::from_ref(v), "auto", &default_lim, timeout, true, 0).json;
 
         if !error.is_empty() {
             let lowered = error.to_ascii_lowercase();
@@ -816,11 +692,7 @@ fn team_health(m: &ArgMatches, cfg: &LopeCfg, out: &mut Out) -> Native {
         let status = r["status"].as_str().unwrap_or("FAIL");
         let nm = r["name"].as_str().unwrap_or("unknown");
         let reason = r["reason"].as_str().unwrap_or("");
-        out.line(format!(
-            "[{}] {}  {reason}",
-            ljust_str(status, 4),
-            ljust_str(nm, 20)
-        ));
+        out.line(format!("[{}] {}  {reason}", ljust_str(status, 4), ljust_str(nm, 20)));
     }
     out.line(format!(
         "\n{passed_count} passed, {failed_count} failed, {} skipped",
@@ -833,9 +705,7 @@ fn team_health(m: &ArgMatches, cfg: &LopeCfg, out: &mut Out) -> Native {
             let nm = f["name"].as_str().unwrap_or("unknown");
             let reason = f["reason"].as_str().unwrap_or("");
             if reason.contains("not found") {
-                out.line(format!(
-                    "  - {nm}: install the CLI binary or add a custom provider"
-                ));
+                out.line(format!("  - {nm}: install the CLI binary or add a custom provider"));
             } else if reason.contains("timeout") {
                 out.line(format!(
                     "  - {nm}: tiny prompt timed out. Verify provider health first; for real workloads inspect request plan and prefer stdin/file transport or bounded chunking before increasing --timeout."

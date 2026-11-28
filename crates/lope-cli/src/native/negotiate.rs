@@ -4,9 +4,7 @@ use crate::native::{scope, Native};
 use clap::ArgMatches;
 use lope_core::config::LopeCfg;
 use lope_engine::models::EscalationRequired;
-use lope_engine::negotiator::{
-    build_user_prompt, negotiator_system_prompt, ConvergenceOutcome, Negotiator,
-};
+use lope_engine::negotiator::{build_user_prompt, negotiator_system_prompt, ConvergenceOutcome, Negotiator};
 use lope_providers::pool::Pool;
 use lope_providers::request_plan::{plan_request_full, Limits};
 use lope_state::runlock::{acquire as acquire_runlock, EXIT_TEMPFAIL};
@@ -14,17 +12,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .unwrap_or(default)
+    std::env::var(name).ok().and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(default)
 }
 
 fn env_isize_default(name: &str, default: isize) -> isize {
-    std::env::var(name)
-        .ok()
-        .and_then(|s| s.trim().parse::<isize>().ok())
-        .unwrap_or(default)
+    std::env::var(name).ok().and_then(|s| s.trim().parse::<isize>().ok()).unwrap_or(default)
 }
 
 fn expanduser(p: &str) -> PathBuf {
@@ -48,22 +40,14 @@ fn utf8_stats(text: &str) -> (usize, usize) {
     }
 }
 
-fn load_context(
-    context_file: Option<&str>,
-    inline_context: Option<&str>,
-) -> Result<String, String> {
+fn load_context(context_file: Option<&str>, inline_context: Option<&str>) -> Result<String, String> {
     let mut parts = Vec::new();
     if let Some(cf) = context_file.filter(|s| !s.is_empty()) {
         let path = expanduser(cf);
-        let bytes = fs::read(&path)
-            .map_err(|e| format!("cannot read --context-file {}: {e}", path.display()))?;
+        let bytes = fs::read(&path).map_err(|e| format!("cannot read --context-file {}: {e}", path.display()))?;
         let text = String::from_utf8_lossy(&bytes);
         if !text.trim().is_empty() {
-            parts.push(format!(
-                "## Context file: {}\n\n{}",
-                path.display(),
-                text.trim_end()
-            ));
+            parts.push(format!("## Context file: {}\n\n{}", path.display(), text.trim_end()));
         }
     }
     if let Some(inline) = inline_context {
@@ -113,9 +97,7 @@ fn negotiate_prompt_profile(
     } else if inline_context.is_some_and(|s| !s.trim().is_empty()) {
         lines.push("  Note: --context is inlined into the model prompt.".to_string());
     }
-    if timeout_secs <= low_timeout
-        && (prompt_bytes >= large_bytes || prompt_lines >= large_lines)
-    {
+    if timeout_secs <= low_timeout && (prompt_bytes >= large_bytes || prompt_lines >= large_lines) {
         lines.push(format!(
             "  WARNING: large generated prompt with low timeout. \
              Thresholds: >= {large_bytes} bytes or >= {large_lines} lines, \
@@ -126,10 +108,7 @@ fn negotiate_prompt_profile(
 }
 
 fn path_with_extra_suffix(path: &Path, extra_suffix: &str) -> PathBuf {
-    let mut name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let mut name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     name.push_str(extra_suffix);
     path.with_file_name(name)
 }
@@ -163,11 +142,8 @@ pub fn write_escalation_artifacts(
     if let Some(ref last_verdict) = result.last_verdict {
         lines.push(format!("- Last verdict: {}", last_verdict.status.as_str()));
         lines.push(format!("- Confidence: {:.2}", last_verdict.confidence));
-        let rationale = if last_verdict.rationale.trim().is_empty() {
-            "(none)"
-        } else {
-            last_verdict.rationale.as_str()
-        };
+        let rationale =
+            if last_verdict.rationale.trim().is_empty() { "(none)" } else { last_verdict.rationale.as_str() };
         lines.push(format!("- Rationale: {rationale}"));
         lines.push(String::new());
         lines.push("## Required fixes".to_string());
@@ -185,11 +161,7 @@ pub fn write_escalation_artifacts(
         lines.push("## Raw validator feedback".to_string());
         lines.push(String::new());
         let body = last_fb.text.trim_end();
-        lines.push(if body.is_empty() {
-            "(empty)".to_string()
-        } else {
-            body.to_string()
-        });
+        lines.push(if body.is_empty() { "(empty)".to_string() } else { body.to_string() });
     }
     let feedback_body = format!("{}\n", lines.join("\n").trim_end());
     if fs::write(&feedback_path, feedback_body).is_ok() {
@@ -199,27 +171,16 @@ pub fn write_escalation_artifacts(
     let rounds_dir = path_with_extra_suffix(base, ".rounds");
     let _ = fs::create_dir_all(&rounds_dir);
     for (idx, round_item) in rounds.iter().enumerate() {
-        let round_path = rounds_dir.join(format!(
-            "{:02}-round{}-{}.md",
-            idx + 1,
-            round_item.number,
-            round_item.proposer
-        ));
-        let mut header = vec![
-            format!("# Round {} — {}", round_item.number, round_item.proposer),
-            String::new(),
-        ];
+        let round_path =
+            rounds_dir.join(format!("{:02}-round{}-{}.md", idx + 1, round_item.number, round_item.proposer));
+        let mut header = vec![format!("# Round {} — {}", round_item.number, round_item.proposer), String::new()];
         if let Some(ref v) = round_item.verdict {
             header.push(format!("- status: {}", v.status.as_str()));
             header.push(format!("- confidence: {:.2}", v.confidence));
             header.push(String::new());
         }
         let body = round_item.text.trim_end();
-        let text = format!(
-            "{}{}\n",
-            header.join("\n"),
-            if body.is_empty() { "(empty)" } else { body }
-        );
+        let text = format!("{}{}\n", header.join("\n"), if body.is_empty() { "(empty)" } else { body });
         let _ = fs::write(&round_path, text);
     }
     written.push(("rounds_dir", rounds_dir.display().to_string()));
@@ -239,16 +200,9 @@ pub fn run(m: &ArgMatches) -> Native {
         return Native::Exit(2);
     };
     let out_opt = scope::os_str(m, "--out").filter(|s| !s.is_empty());
-    let max_rounds = scope::u64_of(m, "--max-rounds")
-        .filter(|&v| v > 0)
-        .map(|v| v as usize)
-        .unwrap_or(3);
-    let domain = m
-        .try_get_one::<String>("--domain")
-        .ok()
-        .flatten()
-        .cloned()
-        .unwrap_or_else(|| "engineering".to_string());
+    let max_rounds = scope::u64_of(m, "--max-rounds").filter(|&v| v > 0).map(|v| v as usize).unwrap_or(3);
+    let domain =
+        m.try_get_one::<String>("--domain").ok().flatten().cloned().unwrap_or_else(|| "engineering".to_string());
     let context_file = scope::os_str(m, "--context-file");
     let inline_context = scope::os_str(m, "--context");
     let brain_ctx = scope::os_str(m, "--brain-context");
@@ -273,11 +227,7 @@ pub fn run(m: &ArgMatches) -> Native {
     println!("\nLope negotiate: {goal}\n");
 
     let drafter_name = pool.primary.clone();
-    let rev_names: Vec<String> = pool
-        .reviewers()
-        .iter()
-        .map(|v| v.name().to_string())
-        .collect();
+    let rev_names: Vec<String> = pool.reviewers().iter().map(|v| v.name().to_string()).collect();
     let reviewers_display = if rev_names.is_empty() {
         "(none — need at least 2 validators for real ensemble review)".to_string()
     } else {
@@ -328,11 +278,8 @@ pub fn run(m: &ArgMatches) -> Native {
         None,
         None,
     );
-    let tv: Vec<(String, Option<i64>)> = pool
-        .validators
-        .iter()
-        .map(|v| (v.name().to_string(), v.timeout_override()))
-        .collect();
+    let tv: Vec<(String, Option<i64>)> =
+        pool.validators.iter().map(|v| (v.name().to_string(), v.timeout_override())).collect();
     let advice = lope_providers::latency::fit_warnings(&tv, Some(cfg.timeout_secs()));
     let mut plan_json = plan.json.clone();
     plan_json["budget_advice"] = serde_json::json!(advice);
@@ -399,8 +346,7 @@ pub fn run(m: &ArgMatches) -> Native {
 
     match outcome {
         ConvergenceOutcome::Converged(mut doc) => {
-            let final_out = out_opt
-                .unwrap_or_else(|| format!("SPRINT-{}.md", doc.slug.to_ascii_uppercase()));
+            let final_out = out_opt.unwrap_or_else(|| format!("SPRINT-{}.md", doc.slug.to_ascii_uppercase()));
             if let Err(e) = doc.save(Path::new(&final_out)) {
                 eprintln!("lope negotiate: failed writing {final_out}: {e}");
                 return Native::Exit(scope::finish(sc, 1));
@@ -460,12 +406,7 @@ mod tests {
             10,
             "engineering",
         );
-        neg.rounds.push(Round {
-            number: 1,
-            proposer: "drafter".into(),
-            text: "# Draft 1".into(),
-            verdict: None,
-        });
+        neg.rounds.push(Round { number: 1, proposer: "drafter".into(), text: "# Draft 1".into(), verdict: None });
         let mut v = PhaseVerdict::new(VerdictStatus::NeedsFix, "add tests", 1.2, "rev");
         v.confidence = 0.6;
         v.required_fixes = vec!["Add unit test".into()];

@@ -4,9 +4,7 @@ use crate::native::{scope, Native};
 use clap::ArgMatches;
 use lope_engine::auditor::Auditor;
 use lope_engine::executor::{ImplementationResult, PhaseExecutor};
-use lope_engine::gates::{
-    build_run, default_baseline_path, load_gate_specs, prompt_summary, run_gates,
-};
+use lope_engine::gates::{build_run, default_baseline_path, load_gate_specs, prompt_summary, run_gates};
 use lope_engine::implement::apply_phase_filter;
 use lope_engine::models::{Phase, PhaseVerdict, SprintDoc};
 use lope_engine::trust::ensure_gates_trusted;
@@ -28,9 +26,7 @@ pub fn run(m: &ArgMatches) -> Native {
         eprintln!("lope execute: missing sprint_doc");
         return Native::Exit(2);
     };
-    let phase_filter = scope::u64_of(m, "--phase")
-        .map(|n| n.to_string())
-        .or_else(|| scope::os_str(m, "--phase"));
+    let phase_filter = scope::u64_of(m, "--phase").map(|n| n.to_string()).or_else(|| scope::os_str(m, "--phase"));
     let manual = scope::flag(m, "--manual");
     let use_gates = scope::flag(m, "--gates");
     let gate_config = scope::os_str(m, "--gate-config");
@@ -64,10 +60,7 @@ pub fn run(m: &ArgMatches) -> Native {
         match load_gate_specs(gate_config.as_deref(), Some(&cwd)) {
             Ok((specs, cfg_path)) => {
                 if !specs.is_empty() {
-                    let pairs: Vec<(&str, &str)> = specs
-                        .iter()
-                        .map(|s| (s.name.as_str(), s.cmd.as_str()))
-                        .collect();
+                    let pairs: Vec<(&str, &str)> = specs.iter().map(|s| (s.name.as_str(), s.cmd.as_str())).collect();
                     if !ensure_gates_trusted(&pairs, Some(&cwd), trust) {
                         eprintln!("lope execute: gate commands not trusted (pass --trust)");
                         return Native::Exit(3);
@@ -111,20 +104,14 @@ pub fn run(m: &ArgMatches) -> Native {
 
     let mut impl_fn = |phase: &Phase, fix_context: Option<&PhaseVerdict>| -> ImplementationResult {
         if manual {
-            println!(
-                "\n=== Phase {}: {} ===\nGoal: {}",
-                phase.index, phase.name, phase.goal
-            );
+            println!("\n=== Phase {}: {} ===\nGoal: {}", phase.index, phase.name, phase.goal);
             if let Some(v) = fix_context {
                 println!("Fix requested: {}", v.rationale);
                 for f in &v.required_fixes {
                     println!("  - {f}");
                 }
             }
-            print!(
-                "Press Enter when Phase {} is ready for validation (or type 'abort'): ",
-                phase.index
-            );
+            print!("Press Enter when Phase {} is ready for validation (or type 'abort'): ", phase.index);
             let _ = io::stdout().flush();
             let mut line = String::new();
             match io::stdin().lock().read_line(&mut line) {
@@ -142,11 +129,7 @@ pub fn run(m: &ArgMatches) -> Native {
                 Ok(_) => {}
             }
             if line.trim().eq_ignore_ascii_case("abort") {
-                return ImplementationResult {
-                    ok: false,
-                    error: "aborted by user".to_string(),
-                    ..Default::default()
-                };
+                return ImplementationResult { ok: false, error: "aborted by user".to_string(), ..Default::default() };
             }
             return ImplementationResult {
                 ok: true,
@@ -166,18 +149,9 @@ pub fn run(m: &ArgMatches) -> Native {
         let fixes = fix_context
             .map(|v| format!("\n\nFixes required:\n- {}", v.required_fixes.join("\n- ")))
             .unwrap_or_default();
-        let prompt = format!(
-            "Implement Phase {} ({}): {}{fixes}",
-            phase.index, phase.name, phase.goal
-        );
+        let prompt = format!("Implement Phase {} ({}): {}{fixes}", phase.index, phase.name, phase.goal);
         let t0 = Instant::now();
-        match invoke_generate(
-            writer.as_ref(),
-            &prompt,
-            timeout,
-            Some(writer_ctx_ref),
-            Some("execute_impl"),
-        ) {
+        match invoke_generate(writer.as_ref(), &prompt, timeout, Some(writer_ctx_ref), Some("execute_impl")) {
             Ok(out) => ImplementationResult {
                 ok: true,
                 summary: out,
@@ -195,10 +169,7 @@ pub fn run(m: &ArgMatches) -> Native {
                         &err_msg,
                         Some(writer_ctx_ref),
                     ) {
-                        println!(
-                            ">>> self-heal succeeded, retrying phase {} with learned adapter",
-                            phase.index
-                        );
+                        println!(">>> self-heal succeeded, retrying phase {} with learned adapter", phase.index);
                         match invoke_generate(
                             healed.as_ref(),
                             &prompt,
@@ -218,10 +189,7 @@ pub fn run(m: &ArgMatches) -> Native {
                             Err(e2) => {
                                 return ImplementationResult {
                                     ok: false,
-                                    error: format!(
-                                        "{} still failing after self-heal: {e2}",
-                                        writer.name()
-                                    ),
+                                    error: format!("{} still failing after self-heal: {e2}", writer.name()),
                                     writer: writer.name().to_string(),
                                     duration_seconds: t0.elapsed().as_secs_f64(),
                                     ..Default::default()
@@ -269,11 +237,8 @@ pub fn run(m: &ArgMatches) -> Native {
         let summary = prompt_summary(&run);
         (run.passed, summary)
     };
-    let gate_opt: Option<&mut dyn FnMut(&Phase) -> (bool, String)> = if gate_specs.is_empty() {
-        None
-    } else {
-        Some(&mut gate_cb)
-    };
+    let gate_opt: Option<&mut dyn FnMut(&Phase) -> (bool, String)> =
+        if gate_specs.is_empty() { None } else { Some(&mut gate_cb) };
 
     let mut log_ev = |msg: &str| eprintln!("[execute] {msg}");
     let run_res = executor.run(&mut doc, &mut impl_fn, gate_opt, Some(ctx_ref), Some(&mut log_ev));
@@ -288,10 +253,7 @@ pub fn run(m: &ArgMatches) -> Native {
             if esc.reason.contains("__manual_eof__") {
                 return Native::Exit(scope::finish(sc, 3));
             }
-            eprintln!(
-                "Execution escalated on Phase {} ({}): {}",
-                esc.phase_index, esc.phase_name, esc.reason
-            );
+            eprintln!("Execution escalated on Phase {} ({}): {}", esc.phase_index, esc.phase_name, esc.reason);
             Native::Exit(scope::finish(sc, 1))
         }
     }

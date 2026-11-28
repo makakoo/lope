@@ -3,12 +3,8 @@
 use crate::native::{scope, Native};
 use clap::ArgMatches;
 use lope_engine::auditor::Auditor;
-use lope_engine::gates::{
-    build_run, default_baseline_path, load_gate_specs, prompt_summary, run_gates,
-};
-use lope_engine::implement::{
-    apply_phase_filter, render_dry_run, resolve_implement_roster_interactive, run_implement,
-};
+use lope_engine::gates::{build_run, default_baseline_path, load_gate_specs, prompt_summary, run_gates};
+use lope_engine::implement::{apply_phase_filter, render_dry_run, resolve_implement_roster_interactive, run_implement};
 use lope_engine::models::{Phase, SprintDoc};
 use lope_engine::trust::ensure_gates_trusted;
 use lope_providers::pool::Pool;
@@ -32,9 +28,7 @@ pub fn run(m: &ArgMatches) -> Native {
     };
     let agents = scope::os_str(m, "--agents");
     let escalate_to = scope::os_str(m, "--escalate-to");
-    let phase_filter = scope::u64_of(m, "--phase")
-        .map(|n| n.to_string())
-        .or_else(|| scope::os_str(m, "--phase"));
+    let phase_filter = scope::u64_of(m, "--phase").map(|n| n.to_string()).or_else(|| scope::os_str(m, "--phase"));
     let use_gates = scope::flag(m, "--gates");
     let gate_config = scope::os_str(m, "--gate-config");
     let trust = scope::flag(m, "--trust");
@@ -81,8 +75,7 @@ pub fn run(m: &ArgMatches) -> Native {
 
     println!("\nLope implement: {} ({} phases)\n", doc.title, doc.phases.len());
 
-    let interactive =
-        interactive_flag || (std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
+    let interactive = interactive_flag || (std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
     let avail = pool.names();
     let roster = match resolve_implement_roster_interactive(
         agents.as_deref(),
@@ -109,10 +102,7 @@ pub fn run(m: &ArgMatches) -> Native {
         match load_gate_specs(gate_config.as_deref(), Some(&cwd)) {
             Ok((specs, cfg_path)) => {
                 if !specs.is_empty() {
-                    let pairs: Vec<(&str, &str)> = specs
-                        .iter()
-                        .map(|s| (s.name.as_str(), s.cmd.as_str()))
-                        .collect();
+                    let pairs: Vec<(&str, &str)> = specs.iter().map(|s| (s.name.as_str(), s.cmd.as_str())).collect();
                     if !ensure_gates_trusted(&pairs, Some(&cwd), trust) {
                         return Native::Exit(scope::finish(sc, 3));
                     }
@@ -130,11 +120,7 @@ pub fn run(m: &ArgMatches) -> Native {
 
     let mut seen_writers = HashSet::new();
     let mut writers = Vec::new();
-    for name in roster
-        .implementers
-        .iter()
-        .chain(roster.escalations.iter())
-    {
+    for name in roster.implementers.iter().chain(roster.escalations.iter()) {
         if seen_writers.insert(name.clone()) {
             if let Some(v) = pool.validators.iter().find(|v| v.name() == name) {
                 writers.push(v.clone());
@@ -174,24 +160,12 @@ pub fn run(m: &ArgMatches) -> Native {
         let summary = prompt_summary(&run);
         (run.passed, summary)
     };
-    let gate_opt: Option<&mut dyn FnMut(&Phase) -> (bool, String)> = if gate_specs.is_empty() {
-        None
-    } else {
-        Some(&mut gate_cb)
-    };
+    let gate_opt: Option<&mut dyn FnMut(&Phase) -> (bool, String)> =
+        if gate_specs.is_empty() { None } else { Some(&mut gate_cb) };
 
     let mut log_ev = |msg: &str| eprintln!("[implement] {msg}");
-    let run_res = run_implement(
-        &mut doc,
-        &roster,
-        &writers,
-        esc_pool,
-        3,
-        timeout,
-        gate_opt,
-        Some(ctx_ref),
-        Some(&mut log_ev),
-    );
+    let run_res =
+        run_implement(&mut doc, &roster, &writers, esc_pool, 3, timeout, gate_opt, Some(ctx_ref), Some(&mut log_ev));
     match run_res {
         Ok(report) => {
             let auditor = Auditor::new(None);
@@ -200,10 +174,7 @@ pub fn run(m: &ArgMatches) -> Native {
             Native::Exit(scope::finish(sc, 0))
         }
         Err(esc) => {
-            eprintln!(
-                "Implement escalated on Phase {} ({}): {}",
-                esc.phase_index, esc.phase_name, esc.reason
-            );
+            eprintln!("Implement escalated on Phase {} ({}): {}", esc.phase_index, esc.phase_name, esc.reason);
             Native::Exit(scope::finish(sc, 1))
         }
     }

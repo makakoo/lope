@@ -3,8 +3,8 @@
 use crate::native::{scope, Native};
 use clap::ArgMatches;
 use lope_engine::gates::{
-    build_run, compare_results, default_baseline_path, load_baseline, load_gate_specs, run_gates,
-    save_baseline, GateRun,
+    build_run, compare_results, default_baseline_path, load_baseline, load_gate_specs, run_gates, save_baseline,
+    GateRun,
 };
 use lope_engine::trust::ensure_gates_trusted;
 use std::path::{Path, PathBuf};
@@ -44,10 +44,7 @@ pub fn run_check(m: &ArgMatches) -> Native {
             return Native::Exit(2);
         }
     };
-    let pairs: Vec<(&str, &str)> = specs
-        .iter()
-        .map(|s| (s.name.as_str(), s.cmd.as_str()))
-        .collect();
+    let pairs: Vec<(&str, &str)> = specs.iter().map(|s| (s.name.as_str(), s.cmd.as_str())).collect();
     if !ensure_gates_trusted(&pairs, Some(&cwd), trust) {
         stop_progress(&sc);
         return Native::Exit(3);
@@ -56,25 +53,13 @@ pub fn run_check(m: &ArgMatches) -> Native {
     let started = Instant::now();
     let results = run_gates(&specs, Some(&cwd), timeout, sc.as_ref().map(|s| &s.ctx));
     let base_path = default_baseline_path(Some(&cwd));
-    let run = build_run(
-        "check",
-        &specs,
-        Some(&cfg_path),
-        &base_path,
-        results,
-        Vec::new(),
-        started,
-        Some(&cwd),
-    );
+    let run = build_run("check", &specs, Some(&cfg_path), &base_path, results, Vec::new(), started, Some(&cwd));
 
     if remember {
         remember_gate_run(&run, "check");
     }
     if as_json {
-        println!(
-            "{}",
-            lope_core::pyjson::dumps(&run.to_value(), &lope_core::pyjson::Opts::pretty_sorted())
-        );
+        println!("{}", lope_core::pyjson::dumps(&run.to_value(), &lope_core::pyjson::Opts::pretty_sorted()));
     } else {
         print_gate_run(&run);
     }
@@ -107,10 +92,7 @@ fn run_gate_save(m: &ArgMatches) -> Native {
         }
     };
 
-    let pairs: Vec<(&str, &str)> = specs
-        .iter()
-        .map(|s| (s.name.as_str(), s.cmd.as_str()))
-        .collect();
+    let pairs: Vec<(&str, &str)> = specs.iter().map(|s| (s.name.as_str(), s.cmd.as_str())).collect();
     if !ensure_gates_trusted(&pairs, Some(&cwd), trust) {
         stop_progress(&sc);
         return Native::Exit(3);
@@ -126,24 +108,12 @@ fn run_gate_save(m: &ArgMatches) -> Native {
             return Native::Exit(1);
         }
     };
-    let run = build_run(
-        "save",
-        &specs,
-        Some(&cfg_path),
-        &base_path,
-        results,
-        Vec::new(),
-        started,
-        Some(&cwd),
-    );
+    let run = build_run("save", &specs, Some(&cfg_path), &base_path, results, Vec::new(), started, Some(&cwd));
     if remember {
         remember_gate_run(&run, "gate save");
     }
     if as_json {
-        println!(
-            "{}",
-            lope_core::pyjson::dumps(&run.to_value(), &lope_core::pyjson::Opts::pretty_sorted())
-        );
+        println!("{}", lope_core::pyjson::dumps(&run.to_value(), &lope_core::pyjson::Opts::pretty_sorted()));
     } else {
         print_gate_run(&run);
     }
@@ -176,19 +146,14 @@ fn run_gate_check(m: &ArgMatches) -> Native {
         }
     };
 
-    let pairs: Vec<(&str, &str)> = specs
-        .iter()
-        .map(|s| (s.name.as_str(), s.cmd.as_str()))
-        .collect();
+    let pairs: Vec<(&str, &str)> = specs.iter().map(|s| (s.name.as_str(), s.cmd.as_str())).collect();
     if !ensure_gates_trusted(&pairs, Some(&cwd), trust) {
         stop_progress(&sc);
         return Native::Exit(3);
     }
 
     let base_arg = baseline.as_deref().map(Path::new);
-    let base_path = base_arg
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_baseline_path(Some(&cwd)));
+    let base_path = base_arg.map(PathBuf::from).unwrap_or_else(|| default_baseline_path(Some(&cwd)));
     let before = if specs.is_empty() {
         None
     } else {
@@ -207,24 +172,12 @@ fn run_gate_check(m: &ArgMatches) -> Native {
         Some(ref b) => compare_results(&specs, b, &results),
         None => Vec::new(),
     };
-    let run = build_run(
-        "check",
-        &specs,
-        Some(&cfg_path),
-        &base_path,
-        results,
-        comparisons,
-        started,
-        Some(&cwd),
-    );
+    let run = build_run("check", &specs, Some(&cfg_path), &base_path, results, comparisons, started, Some(&cwd));
     if remember {
         remember_gate_run(&run, "gate check");
     }
     if as_json {
-        println!(
-            "{}",
-            lope_core::pyjson::dumps(&run.to_value(), &lope_core::pyjson::Opts::pretty_sorted())
-        );
+        println!("{}", lope_core::pyjson::dumps(&run.to_value(), &lope_core::pyjson::Opts::pretty_sorted()));
     } else {
         print_gate_run(&run);
     }
@@ -289,15 +242,8 @@ fn print_gate_run(run: &GateRun) {
         for c in &run.comparisons {
             let status = if c.passed { "PASS" } else { "FAIL" };
             let req = if c.required { "" } else { " (optional)" };
-            if let (Some(b), Some(a_val)) = (c.before.as_ref().and_then(|b| b.value), c.after.value)
-            {
-                println!(
-                    "  {status:<4} {}{req}: {} -> {}  {}",
-                    c.name,
-                    fmt_4g(b),
-                    fmt_4g(a_val),
-                    c.reason
-                );
+            if let (Some(b), Some(a_val)) = (c.before.as_ref().and_then(|b| b.value), c.after.value) {
+                println!("  {status:<4} {}{req}: {} -> {}  {}", c.name, fmt_4g(b), fmt_4g(a_val), c.reason);
             } else {
                 println!("  {status:<4} {}{req}: {}", c.name, c.reason);
             }
@@ -306,18 +252,11 @@ fn print_gate_run(run: &GateRun) {
         for r in &run.results {
             let status = if r.ok { "PASS" } else { "FAIL" };
             let req = if r.required { "" } else { " (optional)" };
-            let value = r
-                .value
-                .map(|v| format!(" value={}", fmt_4g(v)))
-                .unwrap_or_default();
+            let value = r.value.map(|v| format!(" value={}", fmt_4g(v))).unwrap_or_default();
             let reason = if r.ok {
                 String::new()
             } else {
-                let err = r
-                    .error
-                    .as_deref()
-                    .filter(|e| !e.is_empty())
-                    .unwrap_or("failed");
+                let err = r.error.as_deref().filter(|e| !e.is_empty()).unwrap_or("failed");
                 format!(" \u{2014} {err}")
             };
             println!("  {status:<4} {}{req}{value}{reason}", r.name);

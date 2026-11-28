@@ -54,10 +54,8 @@ pub fn fanout_generate_with_prompts(
         while !pending.is_empty() && active.len() < max_workers && Instant::now() < deadline {
             let v = pending.remove(0);
             active.push(v.name().to_string());
-            let selected_prompt = prompts_by_validator
-                .and_then(|m| m.get(v.name()))
-                .cloned()
-                .unwrap_or_else(|| prompt.to_string());
+            let selected_prompt =
+                prompts_by_validator.and_then(|m| m.get(v.name())).cloned().unwrap_or_else(|| prompt.to_string());
             let (tx, c) = (tx.clone(), ctx.clone());
             std::thread::spawn(move || {
                 let r = invoke_generate(v.as_ref(), &selected_prompt, timeout, Some(&c), Some(&c.stage.clone()));
@@ -131,9 +129,7 @@ pub fn payload(label: &str, rows: &[Row]) -> Value {
             m.insert(label.into(), redact_text(answer).into());
             m.insert(
                 "error".into(),
-                err.as_ref()
-                    .map(|e| Value::from(redact_text(&err_text(e))))
-                    .unwrap_or(Value::Null),
+                err.as_ref().map(|e| Value::from(redact_text(&err_text(e)))).unwrap_or(Value::Null),
             );
             if let Some(ProviderError::Unverified {
                 cleanup,
@@ -221,11 +217,8 @@ pub fn maybe_synthesize(
     let primary_rows: Vec<(String, String, Option<String>)> = rows
         .iter()
         .map(|(n, a, e)| {
-            let ans = if structured_findings.is_some() && !include_raw_in_structured {
-                String::new()
-            } else {
-                a.clone()
-            };
+            let ans =
+                if structured_findings.is_some() && !include_raw_in_structured { String::new() } else { a.clone() };
             (n.clone(), ans, e.as_ref().map(err_text))
         })
         .collect();
@@ -275,8 +268,7 @@ pub fn execute_bounded_synthesis(
     );
     ctx.add_request_plan(plan.json.clone());
     if plan.action == "reject" {
-        ctx.budget
-            .mark_partial(&format!("budget_exhausted_optional: {}", plan.reason));
+        ctx.budget.mark_partial(&format!("budget_exhausted_optional: {}", plan.reason));
         return Some(SynthesisResult {
             ok: false,
             text: String::new(),
@@ -288,10 +280,7 @@ pub fn execute_bounded_synthesis(
     if !ctx.budget.can_fund(timeout, 1, prompt.len()) {
         let reason = "budget_exhausted_optional: synthesis skipped; full call cannot fit";
         ctx.budget.mark_partial(reason);
-        ctx.budget.add_event(
-            "optional_stage_skipped",
-            vec![("stage", json!("synthesis")), ("reason", json!(reason))],
-        );
+        ctx.budget.add_event("optional_stage_skipped", vec![("stage", json!("synthesis")), ("reason", json!(reason))]);
         return Some(SynthesisResult {
             ok: false,
             text: String::new(),
@@ -301,13 +290,7 @@ pub fn execute_bounded_synthesis(
         });
     }
     let child_ctx = ctx.child(Some("synthesis"), None);
-    Some(run_synthesis(
-        primary.as_deref(),
-        prompt,
-        timeout,
-        truncations,
-        Some(&child_ctx),
-    ))
+    Some(run_synthesis(primary.as_deref(), prompt, timeout, truncations, Some(&child_ctx)))
 }
 
 pub fn synth_json_value(synth: &SynthesisResult) -> Value {

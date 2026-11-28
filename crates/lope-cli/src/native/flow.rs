@@ -4,8 +4,8 @@ use crate::native::{scope, Native};
 use clap::ArgMatches;
 use lope_engine::auditor::Auditor;
 use lope_flow::{
-    flow_report_to_execution_report, forecast_graph, get_template, load_flow_graph, render_file,
-    template_names, validate_graph, write_flow_run, FlowRunner,
+    flow_report_to_execution_report, forecast_graph, get_template, load_flow_graph, render_file, template_names,
+    validate_graph, write_flow_run, FlowRunner,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -88,22 +88,11 @@ fn run_validate(m: &ArgMatches) -> Native {
             return Native::Exit(1);
         }
     };
-    let cap = graph
-        .max_node_visits()
-        .unwrap_or_else(|_| (8 * graph.nodes.len()).max(50));
-    println!(
-        "OK: {} — {} nodes, {} edges, runaway cap {}",
-        graph.name,
-        graph.nodes.len(),
-        graph.edges.len(),
-        cap
-    );
+    let cap = graph.max_node_visits().unwrap_or_else(|_| (8 * graph.nodes.len()).max(50));
+    println!("OK: {} — {} nodes, {} edges, runaway cap {}", graph.name, graph.nodes.len(), graph.edges.len(), cap);
     let cwd = std::env::current_dir().unwrap_or_default();
-    let cfg = lope_core::config::load_layered(
-        &cwd,
-        &|k| std::env::var(k).ok(),
-        &lope_core::config::CliOverrides::default(),
-    );
+    let cfg =
+        lope_core::config::load_layered(&cwd, &|k| std::env::var(k).ok(), &lope_core::config::CliOverrides::default());
     let pool = lope_providers::pool::build(&cfg);
     let forecast = forecast_graph(&graph, &pool.validators, &cfg);
     let deadline_str = match forecast["run_timeout_seconds"].as_f64() {
@@ -210,17 +199,10 @@ fn run_run(m: &ArgMatches) -> Native {
         }
     };
 
-    println!(
-        "\nLope flow: {} ({} nodes)  ·  cwd={}\n",
-        graph.name,
-        graph.nodes.len(),
-        cwd.display()
-    );
+    println!("\nLope flow: {} ({} nodes)  ·  cwd={}\n", graph.name, graph.nodes.len(), cwd.display());
     println!(
         "Flow forecast: {} theoretical model calls · cap {} · {} static chunk(s)",
-        forecast["theoretical_model_calls"],
-        forecast["max_model_calls"],
-        forecast["static_prompt_chunks"],
+        forecast["theoretical_model_calls"], forecast["max_model_calls"], forecast["static_prompt_chunks"],
     );
     if let Some(warns) = forecast["warnings"].as_array() {
         for w in warns {

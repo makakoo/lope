@@ -24,18 +24,8 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
     match sub.unwrap_or("stats") {
         "search" => {
             let query = scope::os_str(m, "query").unwrap_or_default();
-            let min_score = m
-                .try_get_one::<f64>("--min-score")
-                .ok()
-                .flatten()
-                .copied()
-                .unwrap_or(0.0);
-            let limit = m
-                .try_get_one::<i64>("--limit")
-                .ok()
-                .flatten()
-                .copied()
-                .unwrap_or(20);
+            let min_score = m.try_get_one::<f64>("--min-score").ok().flatten().copied().unwrap_or(0.0);
+            let limit = m.try_get_one::<i64>("--limit").ok().flatten().copied().unwrap_or(20);
             let rows = match store.search_findings(&query, min_score, limit) {
                 Ok(r) => r,
                 Err(e) => return Native::Delegate(e),
@@ -46,17 +36,10 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                 return Native::Exit(0);
             }
             if rows.is_empty() {
-                out.line(format!(
-                    "No stored findings matching {}.",
-                    py_repr_str(&query)
-                ));
+                out.line(format!("No stored findings matching {}.", py_repr_str(&query)));
                 return Native::Exit(0);
             }
-            out.line(format!(
-                "\nLope memory: {} match(es) for {}",
-                rows.len(),
-                py_repr_str(&query)
-            ));
+            out.line(format!("\nLope memory: {} match(es) for {}", rows.len(), py_repr_str(&query)));
             out.line("-".repeat(60));
             for r in &rows {
                 let mut location = r.file.clone().unwrap_or_default();
@@ -70,22 +53,14 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                     r.consensus_score,
                     r.seen_count
                 ));
-                out.line(format!(
-                    "    {}",
-                    lope_providers::pyre::head(&r.message, 120)
-                ));
+                out.line(format!("    {}", lope_providers::pyre::head(&r.message, 120)));
             }
             out.blank();
             Native::Exit(0)
         }
         "file" => {
             let path = scope::os_str(m, "path").unwrap_or_default();
-            let limit = m
-                .try_get_one::<i64>("--limit")
-                .ok()
-                .flatten()
-                .copied()
-                .unwrap_or(50);
+            let limit = m.try_get_one::<i64>("--limit").ok().flatten().copied().unwrap_or(50);
             let rows = match store.findings_for_file(&path, limit) {
                 Ok(r) => r,
                 Err(e) => return Native::Delegate(e),
@@ -111,27 +86,14 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                     r.seen_count
                 ));
                 out.line(format!("    hash: {}  level: {}", r.hash, r.consensus_level));
-                out.line(format!(
-                    "    {}",
-                    lope_providers::pyre::head(&r.message, 120)
-                ));
+                out.line(format!("    {}", lope_providers::pyre::head(&r.message, 120)));
             }
             out.blank();
             Native::Exit(0)
         }
         "hotspots" => {
-            let days = m
-                .try_get_one::<i64>("--days")
-                .ok()
-                .flatten()
-                .copied()
-                .unwrap_or(30);
-            let limit = m
-                .try_get_one::<i64>("--limit")
-                .ok()
-                .flatten()
-                .copied()
-                .unwrap_or(10);
+            let days = m.try_get_one::<i64>("--days").ok().flatten().copied().unwrap_or(30);
+            let limit = m.try_get_one::<i64>("--limit").ok().flatten().copied().unwrap_or(10);
             let rows = match store.hotspots(days, limit) {
                 Ok(r) => r,
                 Err(e) => return Native::Delegate(e),
@@ -151,20 +113,13 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                 let dc = row["detection_count"].as_i64().unwrap_or(0);
                 let avg = row["avg_score"].as_f64().unwrap_or(0.0);
                 let f = row["file"].as_str().unwrap_or("");
-                out.line(format!(
-                    "  {fc:>3} findings  {dc:>3} detections  avg {avg:.2}   {f}"
-                ));
+                out.line(format!("  {fc:>3} findings  {dc:>3} detections  avg {avg:.2}   {f}"));
             }
             out.blank();
             Native::Exit(0)
         }
         "gates" => {
-            let limit = m
-                .try_get_one::<i64>("--limit")
-                .ok()
-                .flatten()
-                .copied()
-                .unwrap_or(20);
+            let limit = m.try_get_one::<i64>("--limit").ok().flatten().copied().unwrap_or(20);
             let rows = match store.gate_sessions(limit) {
                 Ok(r) => r,
                 Err(e) => return Native::Delegate(e),
@@ -180,11 +135,7 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
             out.line(format!("\nLope gate sessions: {}", rows.len()));
             out.line("-".repeat(60));
             for r in &rows {
-                let status = if r["passed"].as_bool().unwrap_or(false) {
-                    "PASS"
-                } else {
-                    "FAIL"
-                };
+                let status = if r["passed"].as_bool().unwrap_or(false) { "PASS" } else { "FAIL" };
                 let id = r["id"].as_i64().unwrap_or(0);
                 let mode = r["mode"].as_str().unwrap_or("");
                 let gc = r["gate_count"].as_i64().unwrap_or(0);
@@ -210,11 +161,7 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                 Ok(r) => r,
                 Err(e) => return Native::Delegate(e),
             };
-            let target = if let Some(h) = &hash {
-                format!("hash={h}")
-            } else {
-                format!("file={}", file.unwrap())
-            };
+            let target = if let Some(h) = &hash { format!("hash={h}") } else { format!("file={}", file.unwrap()) };
             out.line(format!("Removed {removed} finding(s) for {target}"));
             Native::Exit(0)
         }
@@ -227,39 +174,17 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                 out.line(json_text(&payload));
                 return Native::Exit(0);
             }
-            out.line(format!(
-                "\nLope memory at {}",
-                payload["db_path"].as_str().unwrap_or("")
-            ));
+            out.line(format!("\nLope memory at {}", payload["db_path"].as_str().unwrap_or("")));
             out.line("-".repeat(40));
-            out.line(format!(
-                "  Findings (total)      {:>5}",
-                payload["total_findings"].as_i64().unwrap_or(0)
-            ));
-            out.line(format!(
-                "  Findings (recurring)  {:>5}",
-                payload["recurring_findings"].as_i64().unwrap_or(0)
-            ));
-            out.line(format!(
-                "  Findings (confirmed)  {:>5}",
-                payload["confirmed_findings"].as_i64().unwrap_or(0)
-            ));
-            out.line(format!(
-                "  Files flagged         {:>5}",
-                payload["flagged_files"].as_i64().unwrap_or(0)
-            ));
-            out.line(format!(
-                "  Sessions stored       {:>5}",
-                payload["total_sessions"].as_i64().unwrap_or(0)
-            ));
+            out.line(format!("  Findings (total)      {:>5}", payload["total_findings"].as_i64().unwrap_or(0)));
+            out.line(format!("  Findings (recurring)  {:>5}", payload["recurring_findings"].as_i64().unwrap_or(0)));
+            out.line(format!("  Findings (confirmed)  {:>5}", payload["confirmed_findings"].as_i64().unwrap_or(0)));
+            out.line(format!("  Files flagged         {:>5}", payload["flagged_files"].as_i64().unwrap_or(0)));
+            out.line(format!("  Sessions stored       {:>5}", payload["total_sessions"].as_i64().unwrap_or(0)));
             if let Some(gs) = payload.get("total_gate_sessions").and_then(Value::as_i64) {
                 out.line(format!("  Gate sessions         {gs:>5}"));
             }
-            if let Some(last) = payload
-                .get("last_session_at")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
+            if let Some(last) = payload.get("last_session_at").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 out.line(format!("  Last session          {last}"));
             }
             out.blank();

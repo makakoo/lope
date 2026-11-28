@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.2 — Native Windows support (x86_64-pc-windows-msvc)
+
+- **Native Windows CLI & release binary (`lope-x86_64-pc-windows-msvc.zip`):** Ported process supervision, path resolution (`USERPROFILE`, `PATHEXT`), terminal detection (`std::io::IsTerminal`), pure-Rust UTC date formatting, and bundled static SQLite (`libsqlite3-sys` bundled on Windows) across all workspace crates so `lope.exe` builds and runs natively on Windows without Python or WSL.
+- **Cross-OS CI & release matrix (`ci.yml`, `publish.yml`):** Added `windows-latest` build + live smoke test (`--version`, `status`, `docs`, `memory stats`) alongside macOS (`arm64`, `x64`) and Linux (`x64`, `arm64`).
+
 ## 2.0.1 — Linux aarch64 release cross-linking & QEMU smoke verification
 
 - **Linux ARM64 release cross-linking (`publish.yml`):** Configure multiarch `arm64` APT sources (`ubuntu-ports` for `jammy{,-updates,-security}` with existing host `.list` and deb822 `.sources` scoped to `amd64`) and install `libsqlite3-dev:arm64` alongside explicit `-L native=/usr/lib/aarch64-linux-gnu` Cargo search flags so `aarch64-unknown-linux-gnu` links against SQLite on the `ubuntu-22.04` (`glibc >= 2.35`) baseline and resolves `libsqlite3.so.0` at runtime.
