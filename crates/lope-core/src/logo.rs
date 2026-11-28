@@ -18,7 +18,7 @@ pub fn use_color() -> bool {
     if set("NO_COLOR") || set("LOPE_NO_COLOR") {
         return false;
     }
-    unsafe { libc::isatty(1) == 1 }
+    std::io::IsTerminal::is_terminal(&std::io::stdout())
 }
 
 pub fn c(text: &str, color: &str) -> String {

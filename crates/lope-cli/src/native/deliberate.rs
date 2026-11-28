@@ -6,8 +6,7 @@ use clap::ArgMatches;
 use lope_core::config::LopeCfg;
 use lope_core::pyjson::{self, Opts};
 use lope_engine::deliberate::{
-    default_output_dir, get_template, run_deliberation, DeliberationError, DeliberationOptions,
-    DEFAULT_DEPTH,
+    default_output_dir, get_template, run_deliberation, DeliberationError, DeliberationOptions, DEFAULT_DEPTH,
 };
 use lope_makakoo::{cli_brain_context_block, cli_emit_brain_log};
 use lope_providers::errors::ProviderError;
@@ -19,19 +18,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 fn brain_budget(m: &ArgMatches) -> Option<usize> {
-    m.try_get_one::<i64>("--brain-budget")
-        .ok()
-        .flatten()
-        .map(|n| (*n).max(1) as usize)
+    m.try_get_one::<i64>("--brain-budget").ok().flatten().map(|n| (*n).max(1) as usize)
 }
 
 pub fn run(m: &ArgMatches) -> Native {
-    let template_arg = m
-        .try_get_one::<String>("template")
-        .ok()
-        .flatten()
-        .cloned()
-        .unwrap_or_default();
+    let template_arg = m.try_get_one::<String>("template").ok().flatten().cloned().unwrap_or_default();
     let spec = match get_template(&template_arg) {
         Ok(s) => s,
         Err(e) => {
@@ -43,7 +34,7 @@ pub fn run(m: &ArgMatches) -> Native {
     let scenario_arg = os_str(m, "scenario").unwrap_or_default();
     let mut stdin_buf = Vec::new();
     let mut scenario = if scenario_arg == "-" {
-        if unsafe { libc::isatty(0) } == 1 {
+        if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
             eprintln!("lope deliberate: '-' requires piped stdin");
             return Native::Exit(2);
         }
@@ -82,11 +73,7 @@ pub fn run(m: &ArgMatches) -> Native {
         Ok(v) => v,
         Err(reason) => {
             let n = Native::Delegate(reason);
-            return if scenario_arg == "-" {
-                n.with_stdin(stdin_buf)
-            } else {
-                n
-            };
+            return if scenario_arg == "-" { n.with_stdin(stdin_buf) } else { n };
         }
     };
 
@@ -101,11 +88,7 @@ pub fn run(m: &ArgMatches) -> Native {
         Ok(s) => s,
         Err(reason) => {
             let n = Native::Delegate(format!("runtime start failed: {reason}"));
-            return if scenario_arg == "-" {
-                n.with_stdin(stdin_buf)
-            } else {
-                n
-            };
+            return if scenario_arg == "-" { n.with_stdin(stdin_buf) } else { n };
         }
     };
 
@@ -131,11 +114,8 @@ pub fn run(m: &ArgMatches) -> Native {
         None,
         None,
     );
-    let tv: Vec<(String, Option<i64>)> = pool
-        .validators
-        .iter()
-        .map(|v| (v.name().to_string(), v.timeout_override()))
-        .collect();
+    let tv: Vec<(String, Option<i64>)> =
+        pool.validators.iter().map(|v| (v.name().to_string(), v.timeout_override())).collect();
     let advice = lope_providers::latency::fit_warnings(&tv, Some(timeout_secs));
     let mut plan_json = plan.json.clone();
     plan_json["budget_advice"] = json!(advice);
@@ -180,12 +160,7 @@ pub fn run(m: &ArgMatches) -> Native {
     }
 
     let primary_name = pool.primary.clone();
-    let depth = m
-        .try_get_one::<String>("--depth")
-        .ok()
-        .flatten()
-        .map(String::as_str)
-        .unwrap_or(DEFAULT_DEPTH);
+    let depth = m.try_get_one::<String>("--depth").ok().flatten().map(String::as_str).unwrap_or(DEFAULT_DEPTH);
     let anonymize = flag(m, "--no-anonymize");
     let out_dir = os_str(m, "--out")
         .filter(|s| !s.is_empty())
@@ -197,10 +172,7 @@ pub fn run(m: &ArgMatches) -> Native {
         out.line(format!("\nLope deliberate: {}", spec.title));
         out.line(format!("Council: {}", validator_names.join(", ")));
         out.line(format!("Primary: {primary_name}"));
-        out.line(format!(
-            "Depth: {depth}  ·  Anonymous: {}",
-            if anonymize { "True" } else { "False" }
-        ));
+        out.line(format!("Depth: {depth}  ·  Anonymous: {}", if anonymize { "True" } else { "False" }));
         out.line(format!("Output: {}\n", out_dir.display()));
         out.flush();
     }
@@ -233,17 +205,9 @@ pub fn run(m: &ArgMatches) -> Native {
             }
             return Err(msg);
         }
-        match invoke_generate(
-            validator.as_ref(),
-            prompt,
-            timeout as f64,
-            Some(&scope.ctx),
-            Some("deliberation"),
-        ) {
+        match invoke_generate(validator.as_ref(), prompt, timeout as f64, Some(&scope.ctx), Some("deliberation")) {
             Ok(ans) => Ok(ans),
-            Err(ProviderError::NotImplemented(e)) => {
-                Err(format!("validator {name} cannot generate: {e}"))
-            }
+            Err(ProviderError::NotImplemented(e)) => Err(format!("validator {name} cannot generate: {e}")),
             Err(e) => Err(format!("validator {name} errored: {e}")),
         }
     };
@@ -284,10 +248,7 @@ pub fn run(m: &ArgMatches) -> Native {
 
     for (kind, path) in [
         ("deliberation_report", out_dir.join("final").join("report.md")),
-        (
-            "deliberation_minority",
-            out_dir.join("final").join("minority-report.md"),
-        ),
+        ("deliberation_minority", out_dir.join("final").join("minority-report.md")),
         ("deliberation_trace", out_dir.join("trace.jsonl")),
     ] {
         if path.exists() {
@@ -297,11 +258,7 @@ pub fn run(m: &ArgMatches) -> Native {
     }
 
     let pass_count = run.rubric.iter().filter(|r| r.status == "PASS").count();
-    let fix_count = run
-        .rubric
-        .iter()
-        .filter(|r| r.status == "NEEDS_FIX")
-        .count();
+    let fix_count = run.rubric.iter().filter(|r| r.status == "NEEDS_FIX").count();
 
     let journal_text = format!(
         "[[Lope]] deliberated {} from `{scenario_arg}` → `{}`. Council: {}. Rubric: {pass_count} PASS, {fix_count} NEEDS_FIX. [[Makakoo OS]]",
@@ -319,18 +276,9 @@ pub fn run(m: &ArgMatches) -> Native {
         }
         out.line(pyjson::dumps(&payload, &Opts::pretty_sorted()));
     } else {
-        out.line(format!(
-            "Synthesis: {}",
-            out_dir.join("final").join("report.md").display()
-        ));
-        out.line(format!(
-            "Minority report: {}",
-            out_dir.join("final").join("minority-report.md").display()
-        ));
-        out.line(format!(
-            "Decision log: {}",
-            out_dir.join("final").join("decision-log.md").display()
-        ));
+        out.line(format!("Synthesis: {}", out_dir.join("final").join("report.md").display()));
+        out.line(format!("Minority report: {}", out_dir.join("final").join("minority-report.md").display()));
+        out.line(format!("Decision log: {}", out_dir.join("final").join("decision-log.md").display()));
         out.line(format!("Trace: {}", out_dir.join("trace.jsonl").display()));
         out.line(format!("Rubric: {pass_count} PASS · {fix_count} NEEDS_FIX"));
         if let Some(ack) = &brain_ack {

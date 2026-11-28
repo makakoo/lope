@@ -6,6 +6,7 @@
 use crate::process::{self, boot_fingerprint, identity_matches};
 use lope_core::pyjson::{self, Opts};
 use serde_json::{json, Map, Value};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -143,16 +144,25 @@ pub struct RunRegistry {
     pub lock_path: PathBuf,
 }
 
+#[allow(dead_code)]
 pub struct LockGuard(std::fs::File);
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&self.0), libc::LOCK_UN) };
+        #[cfg(unix)]
+        unsafe {
+            libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&self.0), libc::LOCK_UN);
+        }
     }
 }
 
 fn mkdir_0700(p: &Path) -> std::io::Result<()> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(p)?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(p)?;
+    #[cfg(unix)]
     let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700));
     Ok(())
 }
@@ -178,15 +188,15 @@ impl RunRegistry {
     }
 
     pub fn locked(&self) -> R<LockGuard> {
-        let f = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&self.lock_path)
-            .map_err(|e| RegistryError(e.to_string()))?;
-        unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&f), libc::LOCK_EX) };
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let f = opts.open(&self.lock_path).map_err(|e| RegistryError(e.to_string()))?;
+        #[cfg(unix)]
+        unsafe {
+            libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&f), libc::LOCK_EX);
+        }
         Ok(LockGuard(f))
     }
 
@@ -213,11 +223,26 @@ impl RunRegistry {
         let tmp = dir.join(format!(".manifest-{}.tmp", &uuid::Uuid::new_v4().simple().to_string()[..8]));
         let res = (|| -> std::io::Result<()> {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            opts.mode(0o600);
+            let mut f = opts.open(&tmp)?;
             f.write_all(text.as_bytes())?;
             f.flush()?;
             f.sync_all()?;
-            std::fs::rename(&tmp, path)
+            drop(f);
+            #[cfg(windows)]
+            {
+                std::fs::rename(&tmp, path).or_else(|_| {
+                    let _ = std::fs::remove_file(path);
+                    std::fs::rename(&tmp, path)
+                })
+            }
+            #[cfg(not(windows))]
+            {
+                std::fs::rename(&tmp, path)
+            }
         })();
         if let Err(e) = res {
             let _ = std::fs::remove_file(&tmp);
@@ -632,23 +657,33 @@ impl RunRegistry {
         if pid <= 0 || pgid <= 0 || marker_len != 64 {
             return json!({"call_id": call_id, "action": "refused", "result": "ownership_unverified"});
         }
-        let actual = unsafe { libc::getpgid(pid as i32) };
-        if actual < 0 {
-            return json!({"call_id": call_id, "action": "none", "result": "already_gone"});
-        }
-        if actual as i64 != pgid {
-            return json!({"call_id": call_id, "action": "refused", "result": "pgid_mismatch"});
-        }
-        if dry_run {
-            return json!({"call_id": call_id, "action": "would_reap", "result": "confirmed_owned"});
-        }
-        if unsafe { libc::killpg(pgid as i32, libc::SIGTERM) } != 0
-            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        #[cfg(unix)]
         {
-            return json!({"call_id": call_id, "action": "none", "result": "already_gone"});
+            let actual = unsafe { libc::getpgid(pid as i32) };
+            if actual < 0 {
+                return json!({"call_id": call_id, "action": "none", "result": "already_gone"});
+            }
+            if actual as i64 != pgid {
+                return json!({"call_id": call_id, "action": "refused", "result": "pgid_mismatch"});
+            }
+            if dry_run {
+                return json!({"call_id": call_id, "action": "would_reap", "result": "confirmed_owned"});
+            }
+            if unsafe { libc::killpg(pgid as i32, libc::SIGTERM) } != 0
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                return json!({"call_id": call_id, "action": "none", "result": "already_gone"});
+            }
+            if !Self::wait_identity_gone(child, 1.0) {
+                unsafe { libc::killpg(pgid as i32, libc::SIGKILL) };
+            }
         }
-        if !Self::wait_identity_gone(child, 1.0) {
-            unsafe { libc::killpg(pgid as i32, libc::SIGKILL) };
+        #[cfg(not(unix))]
+        {
+            if dry_run {
+                return json!({"call_id": call_id, "action": "would_reap", "result": "confirmed_owned"});
+            }
+            crate::process::kill_pid_force(pid as u32);
         }
         let gone = Self::wait_identity_gone(child, 3.0);
         json!({
@@ -778,27 +813,35 @@ impl RunRegistry {
                 Value::Array(preflight),
             ));
         }
-        if unsafe { libc::kill(owner_pid as i32, libc::SIGTERM) } != 0 {
-            let e = std::io::Error::last_os_error();
-            if e.raw_os_error() != Some(libc::ESRCH) {
-                return Ok(refuse(
-                    "active",
-                    truncate(&format!("cannot signal verified owner: {}", py_errno(&e)), 240),
-                    Value::Array(preflight),
-                ));
-            }
-        }
-        if !Self::wait_identity_gone(&owner, 2.0) && identity_matches(Some(&owner)) {
-            if unsafe { libc::kill(owner_pid as i32, libc::SIGKILL) } != 0 {
+        #[cfg(unix)]
+        {
+            if unsafe { libc::kill(owner_pid as i32, libc::SIGTERM) } != 0 {
                 let e = std::io::Error::last_os_error();
                 if e.raw_os_error() != Some(libc::ESRCH) {
                     return Ok(refuse(
                         "active",
-                        truncate(&format!("verified owner ignored TERM and KILL failed: {}", py_errno(&e)), 240),
+                        truncate(&format!("cannot signal verified owner: {}", py_errno(&e)), 240),
                         Value::Array(preflight),
                     ));
                 }
             }
+            if !Self::wait_identity_gone(&owner, 2.0) && identity_matches(Some(&owner)) {
+                if unsafe { libc::kill(owner_pid as i32, libc::SIGKILL) } != 0 {
+                    let e = std::io::Error::last_os_error();
+                    if e.raw_os_error() != Some(libc::ESRCH) {
+                        return Ok(refuse(
+                            "active",
+                            truncate(&format!("verified owner ignored TERM and KILL failed: {}", py_errno(&e)), 240),
+                            Value::Array(preflight),
+                        ));
+                    }
+                }
+                Self::wait_identity_gone(&owner, 3.0);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            crate::process::kill_pid_force(owner_pid as u32);
             Self::wait_identity_gone(&owner, 3.0);
         }
         if identity_matches(Some(&owner)) {
@@ -915,6 +958,7 @@ pub fn py_os_error(e: &std::io::Error, path: &Path) -> String {
     }
 }
 
+#[cfg(unix)]
 fn py_errno(e: &std::io::Error) -> String {
     match e.raw_os_error() {
         Some(code) => format!("[Errno {code}] {}", strerror(code)),
@@ -923,7 +967,14 @@ fn py_errno(e: &std::io::Error) -> String {
 }
 
 pub fn strerror(code: i32) -> String {
-    unsafe { std::ffi::CStr::from_ptr(libc::strerror(code)) }.to_string_lossy().into_owned()
+    #[cfg(unix)]
+    {
+        unsafe { std::ffi::CStr::from_ptr(libc::strerror(code)) }.to_string_lossy().into_owned()
+    }
+    #[cfg(not(unix))]
+    {
+        std::io::Error::from_raw_os_error(code).to_string()
+    }
 }
 
 #[cfg(test)]

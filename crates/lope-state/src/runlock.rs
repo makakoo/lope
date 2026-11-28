@@ -5,7 +5,9 @@
 use crate::process::identity_matches;
 use crate::registry::RunRegistry;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -65,7 +67,10 @@ impl Drop for RunLock {
     fn drop(&mut self) {
         if let Some(f) = &self.file {
             let _ = f.set_len(0);
-            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) };
+            #[cfg(unix)]
+            unsafe {
+                libc::flock(f.as_raw_fd(), libc::LOCK_UN);
+            }
         }
     }
 }
@@ -87,19 +92,17 @@ pub fn acquire(command: &str) -> Result<RunLock, LockBusy> {
     if let Some(p) = path.parent() {
         let _ = std::fs::create_dir_all(p);
     }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|e| LockBusy { message: e.to_string() })?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let file = opts.open(&path).map_err(|e| LockBusy { message: e.to_string() })?;
     let wait_env = std::env::var("LOPE_RUN_LOCK_WAIT").ok();
     let deadline = wait_env.as_ref().and_then(|w| {
         let secs = w.trim().parse::<f64>().unwrap_or(0.0);
         (secs != 0.0).then(|| Instant::now() + Duration::from_secs_f64(secs.max(0.0)))
     });
+    #[cfg(unix)]
     loop {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             break;
@@ -127,6 +130,8 @@ pub fn acquire(command: &str) -> Result<RunLock, LockBusy> {
             }
         }
     }
+    #[cfg(not(unix))]
+    let _ = (&wait_env, &deadline, read_holder as fn(&std::path::Path) -> String, job_advice as fn(&str) -> String);
     let _ = file.set_len(0);
     let mut f = &file;
     let _ = f.write_all(format!("{} {command}\n", std::process::id()).as_bytes());

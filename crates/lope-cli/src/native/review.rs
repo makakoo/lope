@@ -8,22 +8,20 @@ use lope_core::config::LopeCfg;
 use lope_core::pyjson::{self, Opts};
 use lope_core::redaction::redact_text;
 use lope_engine::divide::{
-    assign_roles, build_role_prompt, pack_file_chunks, pack_hunk_chunks, parse_roles,
-    split_diff_hunks, split_files, DEFAULT_MAX_CHARS, DEFAULT_MAX_FILE_BYTES,
+    assign_roles, build_role_prompt, pack_file_chunks, pack_hunk_chunks, parse_roles, split_diff_hunks, split_files,
+    DEFAULT_MAX_CHARS, DEFAULT_MAX_FILE_BYTES,
 };
 use lope_engine::findings::{merge_findings, score_consensus};
 use lope_engine::minimality::resolve_review_focus;
 use lope_engine::review::{
-    build_consensus_report, build_review_prompt, parse_responses, render_report, FanoutRow,
-    RawReviewResult, ReviewInput, ReviewReport, DEFAULT_FOCUS, REVIEW_SCOPE,
+    build_consensus_report, build_review_prompt, parse_responses, render_report, FanoutRow, RawReviewResult,
+    ReviewInput, ReviewReport, DEFAULT_FOCUS, REVIEW_SCOPE,
 };
 use lope_engine::synthesis::{
-    build_synthesis_prompt, format_synthesis, DEFAULT_SOURCE_BYTE_LIMIT,
-    DEFAULT_TOTAL_PROMPT_BYTE_LIMIT,
+    build_synthesis_prompt, format_synthesis, DEFAULT_SOURCE_BYTE_LIMIT, DEFAULT_TOTAL_PROMPT_BYTE_LIMIT,
 };
 use lope_makakoo::{
-    cli_apply_brain_context, cli_brain_context_block, cli_emit_brain_log,
-    format_review_journal_line, TopFindingSummary,
+    cli_apply_brain_context, cli_brain_context_block, cli_emit_brain_log, format_review_journal_line, TopFindingSummary,
 };
 use lope_memory::{open_memory, ConsensusFindingInput, FindingRecord};
 use lope_providers::budget::Context;
@@ -34,6 +32,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -65,12 +64,7 @@ pub fn run(m: &ArgMatches) -> Native {
         }
     };
 
-    let output_format = m
-        .try_get_one::<String>("--format")
-        .ok()
-        .flatten()
-        .map(String::as_str)
-        .unwrap_or("text");
+    let output_format = m.try_get_one::<String>("--format").ok().flatten().map(String::as_str).unwrap_or("text");
     let structured_mode = flag(m, "--consensus")
         || flag(m, "--structured")
         || output_format != "text"
@@ -78,31 +72,15 @@ pub fn run(m: &ArgMatches) -> Native {
         || roles_spec.is_some();
 
     if structured_mode {
-        return run_consensus(
-            m,
-            &file_path,
-            &content,
-            &focus_arg,
-            output_format,
-            divide_mode,
-            roles_spec.as_deref(),
-        );
+        return run_consensus(m, &file_path, &content, &focus_arg, output_format, divide_mode, roles_spec.as_deref());
     }
 
-    let focus = if focus_arg.trim().is_empty() {
-        DEFAULT_FOCUS.to_string()
-    } else {
-        focus_arg.trim().to_string()
-    };
+    let focus = if focus_arg.trim().is_empty() { DEFAULT_FOCUS.to_string() } else { focus_arg.trim().to_string() };
     let base_prompt = format!(
         "{REVIEW_SCOPE}\n\n{focus}\n\nFile: {file_path}\n```\n{content}\n```\n\nReturn your review as plain prose. No VERDICT block needed."
     );
     let bc = os_str(m, "--brain-context").filter(|s| !s.is_empty());
-    let brain_budget = m
-        .try_get_one::<i64>("--brain-budget")
-        .ok()
-        .flatten()
-        .map(|n| (*n).max(1) as usize);
+    let brain_budget = m.try_get_one::<i64>("--brain-budget").ok().flatten().map(|n| (*n).max(1) as usize);
     let prompt = match cli_apply_brain_context(bc.as_deref(), brain_budget, &base_prompt) {
         Ok(p) => p,
         Err(code) => return Native::Exit(code),
@@ -122,19 +100,8 @@ pub fn run(m: &ArgMatches) -> Native {
     };
     let validator_names = pool.names();
 
-    let plan = match plan_external_request(
-        m,
-        &cfg,
-        &pool,
-        &scope.ctx,
-        &prompt,
-        true,
-        &file_path,
-        "auto",
-        2,
-        None,
-        None,
-    ) {
+    let plan = match plan_external_request(m, &cfg, &pool, &scope.ctx, &prompt, true, &file_path, "auto", 2, None, None)
+    {
         Ok(p) => p,
         Err(code) => return Native::Exit(scope::finish(scope, code)),
     };
@@ -147,10 +114,7 @@ pub fn run(m: &ArgMatches) -> Native {
         out.line(format!("\nLope review: {file_path}  ({content_chars} chars)"));
         out.line(format!("Validators: {}", validator_names.join(", ")));
         out.line(format!("Focus: {focus_preview}{dots}"));
-        out.line(format!(
-            "Timeout: {}s per validator\n",
-            lope_core::config::py_str(&cfg.timeout)
-        ));
+        out.line(format!("Timeout: {}s per validator\n", lope_core::config::py_str(&cfg.timeout)));
         out.flush();
     }
 
@@ -172,11 +136,7 @@ pub fn run(m: &ArgMatches) -> Native {
             .raw_results
             .iter()
             .map(|r| {
-                (
-                    r.validator.clone(),
-                    r.answer.clone(),
-                    r.error.as_ref().map(|e| ProviderError::Runtime(e.clone())),
-                )
+                (r.validator.clone(), r.answer.clone(), r.error.as_ref().map(|e| ProviderError::Runtime(e.clone())))
             })
             .collect();
         let (quorum_ok, quorum_reason) = fanout::quorum(&rows, &validator_names);
@@ -270,10 +230,8 @@ pub fn run(m: &ArgMatches) -> Native {
             out.line(format_synthesis(s, false));
         }
     }
-    let j_text = format!(
-        "[[Lope]] review of `{file_path}` — focus: {}. [[Makakoo OS]]",
-        lope_providers::pyre::head(&focus, 80)
-    );
+    let j_text =
+        format!("[[Lope]] review of `{file_path}` — focus: {}. [[Makakoo OS]]", lope_providers::pyre::head(&focus, 80));
     if let Some(ack) = cli_emit_brain_log(flag(m, "--brain-log"), &j_text) {
         if !json_mode {
             out.line(ack);
@@ -306,11 +264,7 @@ fn run_consensus(
         eprintln!("{w}");
     }
     let json_flag = flag(m, "--json");
-    let fmt = if output_format == "text" && json_flag {
-        "json"
-    } else {
-        output_format
-    };
+    let fmt = if output_format == "text" && json_flag { "json" } else { output_format };
     let is_machine = matches!(fmt, "json" | "sarif");
     let scope = match scope::start("review", &cfg, json_flag || is_machine) {
         Ok(s) => s,
@@ -342,31 +296,17 @@ fn run_consensus(
         } else {
             "single".to_string()
         };
-        let val_str = if validator_names.is_empty() {
-            "—".to_string()
-        } else {
-            validator_names.join(", ")
-        };
-        out.line(format!(
-            "\nLope consensus review: {file_path}  ({} chars)",
-            content.chars().count()
-        ));
+        let val_str = if validator_names.is_empty() { "—".to_string() } else { validator_names.join(", ") };
+        out.line(format!("\nLope consensus review: {file_path}  ({} chars)", content.chars().count()));
         out.line(format!("Validators: {val_str}"));
         out.line(format!("Focus: {focus_label}"));
         out.line(format!("Format: {fmt}  ·  Mode: {mode_label}"));
-        out.line(format!(
-            "Timeout: {}s per validator\n",
-            lope_core::config::py_str(&cfg.timeout)
-        ));
+        out.line(format!("Timeout: {}s per validator\n", lope_core::config::py_str(&cfg.timeout)));
         out.flush();
     }
 
     let bc = os_str(m, "--brain-context").filter(|s| !s.is_empty());
-    let brain_budget = m
-        .try_get_one::<i64>("--brain-budget")
-        .ok()
-        .flatten()
-        .map(|n| (*n).max(1) as usize);
+    let brain_budget = m.try_get_one::<i64>("--brain-budget").ok().flatten().map(|n| (*n).max(1) as usize);
     let brain_context_block = match cli_brain_context_block(bc.as_deref(), brain_budget) {
         Ok(b) => b,
         Err(code) => {
@@ -504,13 +444,7 @@ fn run_consensus(
     let consensus_rows: Vec<Row> = report
         .raw_results
         .iter()
-        .map(|r| {
-            (
-                r.validator.clone(),
-                r.answer.clone(),
-                r.error.as_ref().map(|e| ProviderError::Runtime(e.clone())),
-            )
-        })
+        .map(|r| (r.validator.clone(), r.answer.clone(), r.error.as_ref().map(|e| ProviderError::Runtime(e.clone()))))
         .collect();
     let (quorum_ok, quorum_reason) = fanout::quorum(&consensus_rows, &validator_names);
     if !quorum_ok {
@@ -522,8 +456,7 @@ fn run_consensus(
     if flag(m, "--remember") && quorum_ok {
         match open_memory() {
             Ok(None) => {
-                memory_message =
-                    Some("Memory disabled (LOPE_MEMORY=off); --remember was a no-op.".to_string());
+                memory_message = Some("Memory disabled (LOPE_MEMORY=off); --remember was a no-op.".to_string());
             }
             Ok(Some(store)) => {
                 let inputs: Vec<ConsensusFindingInput> = report
@@ -560,10 +493,8 @@ fn run_consensus(
                     &inputs,
                     0,
                 ) {
-                    let recurring: Vec<&FindingRecord> =
-                        stored.iter().filter(|r| r.seen_count > 1).collect();
-                    let recurring_hashes: Vec<String> =
-                        recurring.iter().map(|r| r.hash.clone()).collect();
+                    let recurring: Vec<&FindingRecord> = stored.iter().filter(|r| r.seen_count > 1).collect();
+                    let recurring_hashes: Vec<String> = recurring.iter().map(|r| r.hash.clone()).collect();
                     let db_str = store.db_path.display().to_string();
                     memory_summary = Some(json!({
                         "session_id": session_id,
@@ -624,9 +555,7 @@ fn run_consensus(
             let runtime_payload = scope.ctx.budget.snapshot();
             if let Some(runs) = sarif_payload.get_mut("runs").and_then(Value::as_array_mut) {
                 if let Some(run0) = runs.first_mut().and_then(Value::as_object_mut) {
-                    let props = run0
-                        .entry("properties")
-                        .or_insert_with(|| json!({}));
+                    let props = run0.entry("properties").or_insert_with(|| json!({}));
                     if let Some(pm) = props.as_object_mut() {
                         pm.insert("lope_runtime".into(), runtime_payload);
                     }
@@ -656,8 +585,7 @@ fn run_consensus(
     }
 
     if fmt == "json" {
-        let mut payload = serde_json::from_str::<Value>(&rendered)
-            .unwrap_or_else(|_| json!({ "raw": rendered }));
+        let mut payload = serde_json::from_str::<Value>(&rendered).unwrap_or_else(|_| json!({ "raw": rendered }));
         let runtime_payload = scope.ctx.budget.snapshot();
         if let (Some(pm), Some(rm)) = (payload.as_object_mut(), runtime_payload.as_object()) {
             for key in [
@@ -708,11 +636,7 @@ fn run_consensus(
     }
 
     if let Some(out_p) = os_str(m, "--output").filter(|s| !s.is_empty()) {
-        let body = if rendered.ends_with('\n') {
-            rendered.clone()
-        } else {
-            format!("{rendered}\n")
-        };
+        let body = if rendered.ends_with('\n') { rendered.clone() } else { format!("{rendered}\n") };
         let _ = write_output_atomic(Path::new(&out_p), &body);
     }
 
@@ -775,11 +699,8 @@ fn plan_external_request(
         Some(extra_calls),
         units.as_deref(),
     );
-    let tv: Vec<(String, Option<i64>)> = pool
-        .validators
-        .iter()
-        .map(|v| (v.name().to_string(), v.timeout_override()))
-        .collect();
+    let tv: Vec<(String, Option<i64>)> =
+        pool.validators.iter().map(|v| (v.name().to_string(), v.timeout_override())).collect();
     let advice = lope_providers::latency::fit_warnings(&tv, Some(cfg.timeout_secs()));
     let mut exec_profiles = Vec::new();
     for v in &pool.validators {
@@ -851,18 +772,8 @@ fn run_single_consensus_review(
     brain_context_block: Option<&str>,
     source_label: Option<&str>,
 ) -> ReviewReport {
-    let similarity = m
-        .try_get_one::<f64>("--similarity")
-        .ok()
-        .flatten()
-        .copied()
-        .unwrap_or(0.85);
-    let min_consensus = m
-        .try_get_one::<f64>("--min-consensus")
-        .ok()
-        .flatten()
-        .copied()
-        .unwrap_or(0.0);
+    let similarity = m.try_get_one::<f64>("--similarity").ok().flatten().copied().unwrap_or(0.85);
+    let min_consensus = m.try_get_one::<f64>("--min-consensus").ok().flatten().copied().unwrap_or(0.0);
     let review_input = ReviewInput {
         target: target.to_string(),
         content: content.to_string(),
@@ -872,19 +783,9 @@ fn run_single_consensus_review(
     let prompt = build_review_prompt(&review_input, brain_context_block);
     let timeout = cfg.timeout_secs() as f64;
     let rows = fanout::fanout_generate(&pool.validators, pool.parallel, &prompt, timeout, ctx);
-    let fanout_rows: Vec<FanoutRow> = rows
-        .into_iter()
-        .map(|(n, a, e)| (n, a, e.as_ref().map(fanout::err_text)))
-        .collect();
-    build_consensus_report(
-        target,
-        focus,
-        validators,
-        &fanout_rows,
-        similarity,
-        min_consensus,
-        source_label,
-    )
+    let fanout_rows: Vec<FanoutRow> =
+        rows.into_iter().map(|(n, a, e)| (n, a, e.as_ref().map(fanout::err_text))).collect();
+    build_consensus_report(target, focus, validators, &fanout_rows, similarity, min_consensus, source_label)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -900,18 +801,8 @@ fn build_report_via_semantic_chunks(
     focus: &str,
     brain_context_block: Option<&str>,
 ) -> ReviewReport {
-    let similarity = m
-        .try_get_one::<f64>("--similarity")
-        .ok()
-        .flatten()
-        .copied()
-        .unwrap_or(0.85);
-    let min_consensus = m
-        .try_get_one::<f64>("--min-consensus")
-        .ok()
-        .flatten()
-        .copied()
-        .unwrap_or(0.0);
+    let similarity = m.try_get_one::<f64>("--similarity").ok().flatten().copied().unwrap_or(0.85);
+    let min_consensus = m.try_get_one::<f64>("--min-consensus").ok().flatten().copied().unwrap_or(0.0);
     let mut aggregated_findings = Vec::new();
     let mut aggregated_errors = Vec::new();
     let mut raw_results_combined = Vec::new();
@@ -965,11 +856,7 @@ fn build_report_via_semantic_chunks(
     let fallback = aggregated_findings.is_empty();
     ReviewReport {
         target: format!("{target_label} ({} chunk(s))", chunks.len()),
-        focus: if focus.is_empty() {
-            "(default)".to_string()
-        } else {
-            focus.to_string()
-        },
+        focus: if focus.is_empty() { "(default)".to_string() } else { focus.to_string() },
         validators: validator_names.to_vec(),
         raw_results: raw_results_combined,
         parse_methods: parse_methods_combined,
@@ -1146,18 +1033,8 @@ fn build_report_via_roles(
         },
         brain_context_block,
     );
-    let similarity = m
-        .try_get_one::<f64>("--similarity")
-        .ok()
-        .flatten()
-        .copied()
-        .unwrap_or(0.85);
-    let min_consensus = m
-        .try_get_one::<f64>("--min-consensus")
-        .ok()
-        .flatten()
-        .copied()
-        .unwrap_or(0.0);
+    let similarity = m.try_get_one::<f64>("--similarity").ok().flatten().copied().unwrap_or(0.85);
+    let min_consensus = m.try_get_one::<f64>("--min-consensus").ok().flatten().copied().unwrap_or(0.0);
 
     let mut role_prompts = BTreeMap::new();
     let mut missing: Vec<FanoutRow> = Vec::new();
@@ -1165,17 +1042,10 @@ fn build_report_via_roles(
         let has_validator = pool.validators.iter().any(|v| v.name() == v_name);
         let role = role_assignments.get(v_name);
         if !has_validator || role.is_none() {
-            missing.push((
-                v_name.clone(),
-                String::new(),
-                Some("validator unavailable".to_string()),
-            ));
+            missing.push((v_name.clone(), String::new(), Some("validator unavailable".to_string())));
             continue;
         }
-        role_prompts.insert(
-            v_name.clone(),
-            build_role_prompt(role.unwrap(), &base_prompt),
-        );
+        role_prompts.insert(v_name.clone(), build_role_prompt(role.unwrap(), &base_prompt));
     }
     let child_ctx = ctx.child(Some("role_review"), None);
     let timeout = cfg.timeout_secs() as f64;
@@ -1187,10 +1057,8 @@ fn build_report_via_roles(
         timeout,
         &child_ctx,
     );
-    let mut raw: Vec<FanoutRow> = raw_rows
-        .into_iter()
-        .map(|(n, a, e)| (n, a, e.as_ref().map(fanout::err_text)))
-        .collect();
+    let mut raw: Vec<FanoutRow> =
+        raw_rows.into_iter().map(|(n, a, e)| (n, a, e.as_ref().map(fanout::err_text))).collect();
     raw.extend(missing);
 
     let raw_results: Vec<RawReviewResult> = raw
@@ -1198,10 +1066,7 @@ fn build_report_via_roles(
         .map(|(name, answer, error)| RawReviewResult {
             validator: name.clone(),
             answer: redact_text(answer).trim_end().to_string(),
-            error: error
-                .as_ref()
-                .filter(|e| !e.is_empty())
-                .map(|e| redact_text(e).trim().to_string()),
+            error: error.as_ref().filter(|e| !e.is_empty()).map(|e| redact_text(e).trim().to_string()),
             role: role_assignments.get(name).map(|r| r.name.to_string()),
         })
         .collect();
@@ -1220,10 +1085,7 @@ fn build_report_via_roles(
     if min_consensus > 0.0 {
         scored.retain(|s| s.consensus_score >= min_consensus);
     }
-    let parse_methods: BTreeMap<String, String> = parse_results
-        .into_iter()
-        .map(|(k, v)| (k, v.method))
-        .collect();
+    let parse_methods: BTreeMap<String, String> = parse_results.into_iter().map(|(k, v)| (k, v.method)).collect();
     let role_names: Vec<&str> = roles.iter().map(|r| r.name).collect();
     let raw_count = findings.len();
     let merged_count = merged.len();
@@ -1231,11 +1093,7 @@ fn build_report_via_roles(
 
     Ok(ReviewReport {
         target: format!("{target_path} (roles: {})", role_names.join(", ")),
-        focus: if focus.is_empty() {
-            "(default)".to_string()
-        } else {
-            focus.to_string()
-        },
+        focus: if focus.is_empty() { "(default)".to_string() } else { focus.to_string() },
         validators: validator_names.to_vec(),
         raw_results,
         parse_methods,
@@ -1254,11 +1112,7 @@ fn build_review_brain_journal_text_local(
     report: &ReviewReport,
     memory_summary: Option<&Value>,
 ) -> String {
-    let confirmed_count = report
-        .scored
-        .iter()
-        .filter(|f| f.consensus_level.as_str() == "confirmed")
-        .count();
+    let confirmed_count = report.scored.iter().filter(|f| f.consensus_level.as_str() == "confirmed").count();
     let top_finding = report.scored.first().map(|head| TopFindingSummary {
         file: head.file.clone().unwrap_or_default(),
         line: head.line.map(|x| x as i64),
@@ -1274,13 +1128,7 @@ fn build_review_brain_journal_text_local(
                 .and_then(Value::as_str)
                 .map(String::from)
         })
-        .or_else(|| {
-            if memory_summary.is_some() {
-                report.scored.first().map(|f| f.hash().to_string())
-            } else {
-                None
-            }
-        });
+        .or_else(|| if memory_summary.is_some() { report.scored.first().map(|f| f.hash().to_string()) } else { None });
     format_review_journal_line(
         file_path,
         report.merged_count,
@@ -1302,8 +1150,11 @@ fn write_chunk_evidence(ctx: &Context, mode: &str, rows: &[Value]) -> Option<Str
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join("lope-runs"));
     let destination_dir = root.join(run_id);
     let mut db = fs::DirBuilder::new();
-    db.recursive(true).mode(0o700);
+    db.recursive(true);
+    #[cfg(unix)]
+    db.mode(0o700);
     let _ = db.create(&destination_dir);
+    #[cfg(unix)]
     let _ = fs::set_permissions(&destination_dir, fs::Permissions::from_mode(0o700));
     let destination = destination_dir.join(format!("{mode}-chunks.json"));
     let mut safe_rows = Vec::new();
@@ -1339,11 +1190,7 @@ fn write_chunk_evidence(ctx: &Context, mode: &str, rows: &[Value]) -> Option<Str
         return None;
     }
     let dest_str = destination.display().to_string();
-    ctx.budget.add_artifact(
-        &format!("{mode}_chunk_evidence"),
-        &dest_str,
-        vec![("chunks", json!(safe_rows.len()))],
-    );
+    ctx.budget.add_artifact(&format!("{mode}_chunk_evidence"), &dest_str, vec![("chunks", json!(safe_rows.len()))]);
     Some(dest_str)
 }
 
@@ -1361,18 +1208,27 @@ fn write_output_atomic_mode(path: &Path, content: &str, mode: u32) -> std::io::R
         ".{}.tmp-{}-{}",
         path.file_name().and_then(|s| s.to_str()).unwrap_or("output"),
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
     ));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&tmp)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(mode);
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut f = opts.open(&tmp)?;
     f.write_all(content.as_bytes())?;
     f.sync_all()?;
     drop(f);
-    fs::rename(&tmp, path)
+    #[cfg(windows)]
+    {
+        fs::rename(&tmp, path).or_else(|_| {
+            let _ = fs::remove_file(path);
+            fs::rename(&tmp, path)
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(&tmp, path)
+    }
 }

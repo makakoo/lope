@@ -220,9 +220,7 @@ pub fn validate_provider_config(entry: &Value) -> Result<(), String> {
             }
             if rwd == "isolated" && !selected_review.is_empty() {
                 let exe = selected_review[0];
-                let has_dir = std::path::Path::new(exe)
-                    .parent()
-                    .is_some_and(|p| !p.as_os_str().is_empty());
+                let has_dir = std::path::Path::new(exe).parent().is_some_and(|p| !p.as_os_str().is_empty());
                 if has_dir && !std::path::Path::new(exe).is_absolute() {
                     return Err(format!(
                         "provider {name:?}: isolated review requires an absolute executable or PATH name"
@@ -258,10 +256,7 @@ pub fn validate_provider_config(entry: &Value) -> Result<(), String> {
 
 pub fn expand_env_str(s: &str) -> String {
     let re = regex::Regex::new(r"\$\{([A-Z_][A-Z0-9_]*)\}").unwrap();
-    re.replace_all(s, |caps: &regex::Captures<'_>| {
-        std::env::var(&caps[1]).unwrap_or_default()
-    })
-    .into_owned()
+    re.replace_all(s, |caps: &regex::Captures<'_>| std::env::var(&caps[1]).unwrap_or_default()).into_owned()
 }
 
 pub fn expand_env_value(v: &Value) -> Value {
@@ -297,9 +292,7 @@ pub fn substitute_prompt(obj: &Value, prompt: &str, max_tokens: Option<i64>) -> 
             }
             Value::Object(out)
         }
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|v| substitute_prompt(v, prompt, max_tokens)).collect())
-        }
+        Value::Array(items) => Value::Array(items.iter().map(|v| substitute_prompt(v, prompt, max_tokens)).collect()),
         other => other.clone(),
     }
 }
@@ -373,19 +366,9 @@ impl Subprocess {
         let stdin = crate::validity::truthy(o.get("stdin"));
         let review_command = match o.get("review_command") {
             None | Some(Value::Null) => None,
-            Some(v) => Some(
-                v.as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|x| x.as_str().unwrap().to_string())
-                    .collect(),
-            ),
+            Some(v) => Some(v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()),
         };
-        let review_workdir = o
-            .get("review_workdir")
-            .and_then(Value::as_str)
-            .unwrap_or("caller")
-            .to_string();
+        let review_workdir = o.get("review_workdir").and_then(Value::as_str).unwrap_or("caller").to_string();
         let review_stdin = match o.get("review_stdin") {
             None => stdin,
             Some(Value::Bool(b)) => *b,
@@ -503,10 +486,7 @@ impl Validator for Subprocess {
         } else {
             None
         };
-        let cwd_str = iso
-            .as_ref()
-            .map(|d| d.0.display().to_string())
-            .unwrap_or_else(workdir);
+        let cwd_str = iso.as_ref().map(|d| d.0.display().to_string()).unwrap_or_else(workdir);
         let env = iso
             .as_ref()
             .map(|d| vec![("LOPE_WORKDIR".to_string(), Some(d.0.display().to_string()))])
@@ -641,10 +621,8 @@ impl Http {
 
     fn request_http(&self, payload: &[u8], headers: &Map<String, Value>, timeout_secs: f64) -> Result<String, String> {
         let deadline = Instant::now() + Duration::from_secs_f64(timeout_secs.max(0.01));
-        let rest = self
-            .url
-            .strip_prefix("http://")
-            .ok_or_else(|| "unsupported scheme for in-process HTTP".to_string())?;
+        let rest =
+            self.url.strip_prefix("http://").ok_or_else(|| "unsupported scheme for in-process HTTP".to_string())?;
         let (host_port, path) = match rest.find('/') {
             Some(idx) => (&rest[..idx], &rest[idx..]),
             None => (rest, "/"),
@@ -662,23 +640,13 @@ impl Http {
             }
         };
 
-        let addrs: Vec<SocketAddr> = (host, port)
-            .to_socket_addrs()
-            .map_err(|e| format!("URLError: {e}"))?
-            .collect();
+        let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs().map_err(|e| format!("URLError: {e}"))?.collect();
         let addr = addrs.first().ok_or_else(|| format!("URLError: could not resolve {host}"))?;
         let mut stream = TcpStream::connect_timeout(addr, rem()?).map_err(|e| {
             if e.kind() == std::io::ErrorKind::TimedOut {
                 format!("timed out after {}s", num(timeout_secs))
             } else if let Some(code) = e.raw_os_error() {
-                let msg = unsafe {
-                    let p = libc::strerror(code);
-                    if p.is_null() {
-                        e.to_string()
-                    } else {
-                        std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
-                    }
-                };
+                let msg = lope_state::registry::strerror(code);
                 format!("URLError: <urlopen error [Errno {code}] {msg}>")
             } else {
                 format!("URLError: <urlopen error {e}>")
@@ -795,10 +763,7 @@ impl Http {
                 Ok(n) => {
                     body_bytes.extend_from_slice(&chunk[..n]);
                     if body_bytes.len() > self.response_limit {
-                        return Err(format!(
-                            "ValueError: response body exceeds {} bytes",
-                            self.response_limit
-                        ));
+                        return Err(format!("ValueError: response body exceeds {} bytes", self.response_limit));
                     }
                 }
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {
@@ -808,11 +773,7 @@ impl Http {
             }
         }
 
-        let raw_bytes = if chunked {
-            decode_chunked(&body_bytes, self.response_limit)?
-        } else {
-            body_bytes
-        };
+        let raw_bytes = if chunked { decode_chunked(&body_bytes, self.response_limit)? } else { body_bytes };
         let raw = String::from_utf8_lossy(&raw_bytes).into_owned();
         if !(200..300).contains(&status) {
             let retry_detail = retry_after.map(|r| format!(" Retry-After: {r};")).unwrap_or_default();

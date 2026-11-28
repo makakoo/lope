@@ -4,10 +4,12 @@ use lope_core::pyjson;
 use lope_state::registry::RunRegistry;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_STDOUT_LIMIT: usize = 2 * 1024 * 1024;
@@ -155,10 +157,13 @@ fn check_argv_size(command: &[String], env: &[(String, Option<String>)]) -> Resu
         }
     }
     let env_bytes: usize = environment.iter().map(|(k, v)| k.len() + v.len() + 2).sum();
+    #[cfg(unix)]
     let arg_max = match unsafe { libc::sysconf(libc::_SC_ARG_MAX) } {
         n if n > 0 => n as usize,
         _ => 1024 * 1024,
     };
+    #[cfg(not(unix))]
+    let arg_max: usize = 1024 * 1024;
     let safe = arg_max.saturating_sub(ARG_MAX_RESERVE).max(1);
     if argv_bytes + env_bytes > safe {
         return Err(CallError::InputLimit(format!(
@@ -182,6 +187,7 @@ fn sha256(s: &[u8]) -> String {
 }
 
 /// Write all bytes with poll(2) until `deadline`; true if complete.
+#[cfg(unix)]
 fn write_deadline(fd: i32, data: &[u8], deadline: Instant) -> bool {
     unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFL);
@@ -221,14 +227,22 @@ fn wait_exit(rx: &std::sync::mpsc::Receiver<()>, deadline: Instant) -> bool {
     rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_ok()
 }
 
-fn kill_supervisor(child: &Child, rx: &std::sync::mpsc::Receiver<()>) {
-    let pgid = child.id() as i32;
-    unsafe { libc::killpg(pgid, libc::SIGTERM) };
-    if wait_exit(rx, Instant::now() + Duration::from_millis(500)) {
-        return;
+fn kill_supervisor(pid: u32, rx: &std::sync::mpsc::Receiver<()>) {
+    #[cfg(unix)]
+    {
+        let pgid = pid as i32;
+        unsafe { libc::killpg(pgid, libc::SIGTERM) };
+        if wait_exit(rx, Instant::now() + Duration::from_millis(500)) {
+            return;
+        }
+        unsafe { libc::killpg(pgid, libc::SIGKILL) };
+        let _ = wait_exit(rx, Instant::now() + Duration::from_millis(500));
     }
-    unsafe { libc::killpg(pgid, libc::SIGKILL) };
-    let _ = wait_exit(rx, Instant::now() + Duration::from_millis(500));
+    #[cfg(not(unix))]
+    {
+        lope_state::process::kill_pid_force(pid);
+        let _ = wait_exit(rx, Instant::now() + Duration::from_millis(500));
+    }
 }
 
 struct Workspace {
@@ -244,6 +258,7 @@ fn workspace(ctx: Option<&CallContext>) -> Result<Workspace, CallError> {
                 let reg = RunRegistry::open(root.clone()).map_err(|e| CallError::Os(e.to_string()))?;
                 let base = reg.run_work_dir(&c.run_id).map_err(|e| CallError::Os(e.0))?.join(&c.call_id);
                 std::fs::create_dir_all(&base).map_err(|e| CallError::Os(e.to_string()))?;
+                #[cfg(unix)]
                 let _ = std::fs::set_permissions(&base, std::os::unix::fs::PermissionsExt::from_mode(0o700));
                 return Ok(Workspace {
                     base,
@@ -255,10 +270,17 @@ fn workspace(ctx: Option<&CallContext>) -> Result<Workspace, CallError> {
     }
     let tmp = std::env::temp_dir();
     let base = tmp.join(format!("lope-call-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
-    std::fs::DirBuilder::new().mode(0o700).create(&base).map_err(|e| CallError::Os(e.to_string()))?;
+    #[cfg(unix)]
+    let mut db = std::fs::DirBuilder::new();
+    #[cfg(not(unix))]
+    let db = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    db.mode(0o700);
+    db.create(&base).map_err(|e| CallError::Os(e.to_string()))?;
     Ok(Workspace { base, temporary: true, registry: None })
 }
 
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 
 /// Run `req` behind a supervisor (FR10, FR11). `timeout` is a total wall
@@ -336,12 +358,26 @@ pub fn run_subprocess_group(req: &Request, mut ctx: Option<&mut CallContext>) ->
     };
 
     let mut cmd = Command::new(supervisor_exe());
-    cmd.arg0("lope-supervisor").arg(&result_path).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
+    #[cfg(unix)]
+    {
+        cmd.arg0("lope-supervisor").arg(&result_path).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as WinCommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.arg("__lope_supervisor")
+            .arg(&result_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -351,36 +387,67 @@ pub fn run_subprocess_group(req: &Request, mut ctx: Option<&mut CallContext>) ->
         }
     };
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let pid = child.id() as i32;
-    std::thread::spawn(move || {
-        let mut st = 0;
-        loop {
-            let r = unsafe { libc::waitpid(pid, &mut st, 0) };
-            if r == pid || (r < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)) {
-                let _ = tx.send(());
-                return;
+    let child_pid = child.id();
+    #[cfg_attr(unix, allow(unused_mut))]
+    let mut stdin = child.stdin.take().unwrap();
+    #[cfg(unix)]
+    {
+        let pid = child_pid as i32;
+        std::thread::spawn(move || {
+            let mut st = 0;
+            loop {
+                let r = unsafe { libc::waitpid(pid, &mut st, 0) };
+                if r == pid || (r < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)) {
+                    let _ = tx.send(());
+                    return;
+                }
+            }
+        });
+        std::mem::forget(child); // reaped by the waiter thread
+    }
+    #[cfg(not(unix))]
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            let _ = tx.send(());
+        });
+    }
+    #[cfg(unix)]
+    let (wire_complete, parent_timed_out) = {
+        let fd = stdin.as_raw_fd();
+        let wire_complete = write_deadline(fd, wire.as_bytes(), call_deadline);
+        let reserve = SUPERVISOR_CLEANUP_RESERVE.max(crate::cleanup_budget() + 0.5);
+        let wait_until = if wire_complete { call_deadline + Duration::from_secs_f64(reserve) } else { call_deadline };
+        let exited = wire_complete && wait_exit(&rx, wait_until);
+        let parent_timed_out = !exited;
+        if !exited {
+            write_deadline(fd, b"cancel\n", Instant::now() + Duration::from_millis(100));
+            if !wait_exit(&rx, Instant::now() + Duration::from_secs_f64(reserve)) {
+                kill_supervisor(child_pid, &rx);
             }
         }
-    });
-    let stdin = child.stdin.take().unwrap();
-    let fd = stdin.as_raw_fd();
-    let wire_complete = write_deadline(fd, wire.as_bytes(), call_deadline);
-    // Python reserves 1.0 s for a 0.7 s cleanup; keep the same margin over the
-    // DEC-4 budget both when waiting for `lope-supervisor` to finish its own
-    // deadline cleanup (`snapshot` + `terminate_and_reap` + `.diag`) and after
-    // sending fallback `cancel\n`.
-    let reserve = SUPERVISOR_CLEANUP_RESERVE.max(crate::cleanup_budget() + 0.5);
-    let wait_until = if wire_complete { call_deadline + Duration::from_secs_f64(reserve) } else { call_deadline };
-    let exited = wire_complete && wait_exit(&rx, wait_until);
-    let parent_timed_out = !exited;
-    if !exited {
-        write_deadline(fd, b"cancel\n", Instant::now() + Duration::from_millis(100));
-        if !wait_exit(&rx, Instant::now() + Duration::from_secs_f64(reserve)) {
-            kill_supervisor(&child, &rx);
+        drop(stdin);
+        (wire_complete, parent_timed_out)
+    };
+    #[cfg(not(unix))]
+    let (wire_complete, parent_timed_out) = {
+        use std::io::Write;
+        let wire_complete = stdin.write_all(wire.as_bytes()).is_ok() && stdin.flush().is_ok();
+        let reserve = SUPERVISOR_CLEANUP_RESERVE.max(crate::cleanup_budget() + 0.5);
+        let wait_until = if wire_complete { call_deadline + Duration::from_secs_f64(reserve) } else { call_deadline };
+        let exited = wire_complete && wait_exit(&rx, wait_until);
+        let parent_timed_out = !exited;
+        if !exited {
+            let _ = stdin.write_all(b"cancel\n");
+            let _ = stdin.flush();
+            if !wait_exit(&rx, Instant::now() + Duration::from_secs_f64(reserve)) {
+                kill_supervisor(child_pid, &rx);
+            }
         }
-    }
-    drop(stdin);
-    std::mem::forget(child); // reaped by the waiter thread
+        drop(stdin);
+        (wire_complete, parent_timed_out)
+    };
+    let _ = wire_complete;
 
     let result = (|| -> Result<Completed, CallError> {
         if !result_path.is_file() {

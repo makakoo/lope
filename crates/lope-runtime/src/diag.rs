@@ -5,6 +5,7 @@
 use lope_core::pyjson::{self, Opts};
 use serde_json::{json, Value};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -31,7 +32,11 @@ pub fn diag_dir(registry_root: &Path) -> PathBuf {
 /// Write the sidecar; returns its path. Best effort: errors return None.
 pub fn write(registry_root: &Path, run_id: &str, call_id: &str, d: &TimeoutDiag) -> Option<PathBuf> {
     let dir = diag_dir(registry_root);
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+    let mut dir_builder = std::fs::DirBuilder::new();
+    dir_builder.recursive(true);
+    #[cfg(unix)]
+    dir_builder.mode(0o700);
+    dir_builder.create(&dir).ok()?;
     let path = dir.join(format!("{run_id}-{call_id}.diag"));
     let tail_start = d.stderr_tail.len().saturating_sub(STDERR_TAIL_BYTES);
     let tail = lope_core::redaction::redact_text(&String::from_utf8_lossy(&d.stderr_tail[tail_start..]));
@@ -51,7 +56,11 @@ pub fn write(registry_root: &Path, run_id: &str, call_id: &str, d: &TimeoutDiag)
         "stderr_tail_redacted": tail,
     });
     let text = pyjson::dumps(&v, &Opts::pretty_sorted()) + "\n";
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).ok()?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut f = opts.open(&path).ok()?;
     f.write_all(text.as_bytes()).ok()?;
     Some(path)
 }

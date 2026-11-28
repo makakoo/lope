@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -48,54 +49,25 @@ impl GateSpec {
         let Some(obj) = data.as_object() else {
             return Err(GateConfigError("gate entry must be an object".to_string()));
         };
-        let name = obj
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let cmd = obj
-            .get("cmd")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        let name = obj.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let cmd = obj.get("cmd").and_then(Value::as_str).unwrap_or("").trim().to_string();
         if name.is_empty() {
             return Err(GateConfigError("gate missing non-empty name".to_string()));
         }
         if cmd.is_empty() {
-            return Err(GateConfigError(format!(
-                "gate {name:?} missing non-empty cmd"
-            )));
+            return Err(GateConfigError(format!("gate {name:?} missing non-empty cmd")));
         }
-        let gate_type = obj
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("exit")
-            .trim()
-            .to_string();
+        let gate_type = obj.get("type").and_then(Value::as_str).unwrap_or("exit").trim().to_string();
         if !matches!(gate_type.as_str(), "exit" | "json_number" | "regex_number") {
-            return Err(GateConfigError(format!(
-                "gate {name:?} has unsupported type {gate_type:?}"
-            )));
+            return Err(GateConfigError(format!("gate {name:?} has unsupported type {gate_type:?}")));
         }
-        let path = obj
-            .get("path")
-            .and_then(|v| if v.is_null() { None } else { v.as_str() })
-            .map(str::to_string);
-        let regex = obj
-            .get("regex")
-            .and_then(|v| if v.is_null() { None } else { v.as_str() })
-            .map(str::to_string);
+        let path = obj.get("path").and_then(|v| if v.is_null() { None } else { v.as_str() }).map(str::to_string);
+        let regex = obj.get("regex").and_then(|v| if v.is_null() { None } else { v.as_str() }).map(str::to_string);
         if gate_type == "json_number" && path.as_deref().unwrap_or("").is_empty() {
-            return Err(GateConfigError(format!(
-                "gate {name:?} type json_number requires path"
-            )));
+            return Err(GateConfigError(format!("gate {name:?} type json_number requires path")));
         }
         if gate_type == "regex_number" && regex.as_deref().unwrap_or("").is_empty() {
-            return Err(GateConfigError(format!(
-                "gate {name:?} type regex_number requires regex"
-            )));
+            return Err(GateConfigError(format!("gate {name:?} type regex_number requires regex")));
         }
         Ok(Self {
             name,
@@ -162,47 +134,16 @@ impl GateResult {
     pub fn from_value(data: &Value) -> Self {
         let obj = data.as_object();
         Self {
-            name: obj
-                .and_then(|o| o.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            ok: obj
-                .and_then(|o| o.get("ok"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            required: obj
-                .and_then(|o| o.get("required"))
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-            gate_type: obj
-                .and_then(|o| o.get("type"))
-                .and_then(Value::as_str)
-                .unwrap_or("exit")
-                .to_string(),
+            name: obj.and_then(|o| o.get("name")).and_then(Value::as_str).unwrap_or("").to_string(),
+            ok: obj.and_then(|o| o.get("ok")).and_then(Value::as_bool).unwrap_or(false),
+            required: obj.and_then(|o| o.get("required")).and_then(Value::as_bool).unwrap_or(true),
+            gate_type: obj.and_then(|o| o.get("type")).and_then(Value::as_str).unwrap_or("exit").to_string(),
             value: float_or_none(obj.and_then(|o| o.get("value"))),
-            exit_code: obj
-                .and_then(|o| o.get("exit_code"))
-                .and_then(Value::as_i64)
-                .unwrap_or(0) as i32,
-            stdout_tail: obj
-                .and_then(|o| o.get("stdout_tail"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            stderr_tail: obj
-                .and_then(|o| o.get("stderr_tail"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            duration_ms: obj
-                .and_then(|o| o.get("duration_ms"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-            error: obj
-                .and_then(|o| o.get("error"))
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            exit_code: obj.and_then(|o| o.get("exit_code")).and_then(Value::as_i64).unwrap_or(0) as i32,
+            stdout_tail: obj.and_then(|o| o.get("stdout_tail")).and_then(Value::as_str).unwrap_or("").to_string(),
+            stderr_tail: obj.and_then(|o| o.get("stderr_tail")).and_then(Value::as_str).unwrap_or("").to_string(),
+            duration_ms: obj.and_then(|o| o.get("duration_ms")).and_then(Value::as_u64).unwrap_or(0),
+            error: obj.and_then(|o| o.get("error")).and_then(Value::as_str).map(str::to_string),
         }
     }
 }
@@ -264,23 +205,13 @@ impl GateRun {
                 .comparisons
                 .iter()
                 .filter(|c| c.required && !c.passed)
-                .map(|c| {
-                    if c.reason.is_empty() {
-                        c.name.clone()
-                    } else {
-                        c.reason.clone()
-                    }
-                })
+                .map(|c| if c.reason.is_empty() { c.name.clone() } else { c.reason.clone() })
                 .collect();
         }
         self.results
             .iter()
             .filter(|r| r.required && !r.ok)
-            .map(|r| {
-                r.error
-                    .clone()
-                    .unwrap_or_else(|| format!("{} failed", r.name))
-            })
+            .map(|r| r.error.clone().unwrap_or_else(|| format!("{} failed", r.name)))
             .collect()
     }
 }
@@ -304,25 +235,19 @@ pub fn load_gate_specs(
     if !path.exists() {
         return Ok((Vec::new(), path));
     }
-    let raw = fs::read_to_string(&path)
-        .map_err(|e| GateConfigError(format!("{}: cannot read: {e}", path.display())))?;
-    let payload: Value = serde_json::from_str(&raw)
-        .map_err(|e| GateConfigError(format!("{}: invalid JSON: {e}", path.display())))?;
+    let raw =
+        fs::read_to_string(&path).map_err(|e| GateConfigError(format!("{}: cannot read: {e}", path.display())))?;
+    let payload: Value =
+        serde_json::from_str(&raw).map_err(|e| GateConfigError(format!("{}: invalid JSON: {e}", path.display())))?;
     let Some(obj) = payload.as_object() else {
-        return Err(GateConfigError(format!(
-            "{}: root must be an object",
-            path.display()
-        )));
+        return Err(GateConfigError(format!("{}: root must be an object", path.display())));
     };
     let gates_val = obj.get("gates").unwrap_or(&Value::Null);
     if gates_val.is_null() {
         return Ok((Vec::new(), path));
     }
     let Some(arr) = gates_val.as_array() else {
-        return Err(GateConfigError(format!(
-            "{}: gates must be a list",
-            path.display()
-        )));
+        return Err(GateConfigError(format!("{}: gates must be a list", path.display())));
     };
     let mut specs = Vec::with_capacity(arr.len());
     for g in arr {
@@ -370,10 +295,7 @@ pub fn run_gates(
     for spec in specs {
         if let Some(c) = ctx {
             if c.budget.remaining(false) <= 0.0 {
-                results.push(skipped_gate(
-                    spec,
-                    "run_budget_exhausted: gate skipped after command deadline",
-                ));
+                results.push(skipped_gate(spec, "run_budget_exhausted: gate skipped after command deadline"));
                 continue;
             }
         }
@@ -382,12 +304,7 @@ pub fn run_gates(
     results
 }
 
-pub fn run_gate(
-    spec: &GateSpec,
-    cwd: &Path,
-    default_timeout: i64,
-    ctx: Option<&Context>,
-) -> GateResult {
+pub fn run_gate(spec: &GateSpec, cwd: &Path, default_timeout: i64, ctx: Option<&Context>) -> GateResult {
     let started = Instant::now();
     let configured_timeout = spec.timeout.unwrap_or(default_timeout).max(1) as f64;
     let mut timeout = configured_timeout;
@@ -395,10 +312,7 @@ pub fn run_gate(
     if let Some(c) = ctx {
         let remaining = c.budget.remaining(false);
         if remaining <= 0.0 {
-            return skipped_gate(
-                spec,
-                "run_budget_exhausted: gate skipped after command deadline",
-            );
+            return skipped_gate(spec, "run_budget_exhausted: gate skipped after command deadline");
         }
         if remaining < timeout {
             timeout = remaining;
@@ -406,12 +320,22 @@ pub fn run_gate(
         }
     }
 
-    let mut cmd = Command::new("/bin/sh");
-    cmd.args(["-c", &spec.cmd])
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", &spec.cmd]);
+        c
+    };
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt as WinCommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = Command::new("cmd");
+        c.args(["/C", &spec.cmd]).creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+    cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
@@ -457,12 +381,19 @@ pub fn run_gate(
             Ok(None) => {
                 if Instant::now() >= deadline {
                     timed_out = true;
-                    unsafe {
-                        libc::killpg(pgid, libc::SIGTERM);
+                    #[cfg(unix)]
+                    {
+                        unsafe {
+                            libc::killpg(pgid, libc::SIGTERM);
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                        unsafe {
+                            libc::killpg(pgid, libc::SIGKILL);
+                        }
                     }
-                    std::thread::sleep(Duration::from_millis(100));
-                    unsafe {
-                        libc::killpg(pgid, libc::SIGKILL);
+                    #[cfg(not(unix))]
+                    {
+                        lope_state::process::kill_pid_force(pgid as u32);
                     }
                     let _ = child.wait();
                     break None;
@@ -472,9 +403,12 @@ pub fn run_gate(
             Err(_) => break None,
         }
     };
+    #[cfg(unix)]
     unsafe {
         libc::killpg(pgid, libc::SIGKILL);
     }
+    #[cfg(not(unix))]
+    let _ = pgid;
     let raw_stdout = out_handle.join().unwrap_or_default();
     let raw_stderr = err_handle.join().unwrap_or_default();
     let duration_ms = started.elapsed().as_millis() as u64;
@@ -549,11 +483,7 @@ pub fn run_gate(
     }
 }
 
-pub fn save_baseline(
-    results: &[GateResult],
-    path: Option<&Path>,
-    cwd: Option<&Path>,
-) -> std::io::Result<PathBuf> {
+pub fn save_baseline(results: &[GateResult], path: Option<&Path>, cwd: Option<&Path>) -> std::io::Result<PathBuf> {
     let baseline = match path {
         Some(p) => p.to_path_buf(),
         None => default_baseline_path(cwd),
@@ -561,10 +491,7 @@ pub fn save_baseline(
     if let Some(parent) = baseline.parent() {
         fs::create_dir_all(parent)?;
     }
-    let now_s = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let now_s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let payload = json!({
         "version": 1,
         "created_at": now_s,
@@ -577,10 +504,7 @@ pub fn save_baseline(
     Ok(baseline)
 }
 
-pub fn load_baseline(
-    path: Option<&Path>,
-    cwd: Option<&Path>,
-) -> Result<BTreeMap<String, GateResult>, GateConfigError> {
+pub fn load_baseline(path: Option<&Path>, cwd: Option<&Path>) -> Result<BTreeMap<String, GateResult>, GateConfigError> {
     let baseline = match path {
         Some(p) => p.to_path_buf(),
         None => default_baseline_path(cwd),
@@ -596,10 +520,7 @@ pub fn load_baseline(
     let payload: Value = serde_json::from_str(&raw)
         .map_err(|e| GateConfigError(format!("{}: invalid baseline JSON: {e}", baseline.display())))?;
     let Some(results) = payload.get("results").and_then(Value::as_array) else {
-        return Err(GateConfigError(format!(
-            "{}: baseline results must be a list",
-            baseline.display()
-        )));
+        return Err(GateConfigError(format!("{}: baseline results must be a list", baseline.display())));
     };
     let mut out = BTreeMap::new();
     for item in results {
@@ -628,36 +549,24 @@ pub fn compare_results(
 
         if !current.ok {
             passed = false;
-            reason = current
-                .error
-                .clone()
-                .unwrap_or_else(|| format!("{} failed", current.name));
+            reason = current.error.clone().unwrap_or_else(|| format!("{} failed", current.name));
         } else if prior.is_none() {
             passed = true;
             reason = "no baseline for gate".to_string();
-        } else if let (Some(cv), Some(pv)) = (current.value, prior.as_ref().and_then(|p| p.value))
-        {
+        } else if let (Some(cv), Some(pv)) = (current.value, prior.as_ref().and_then(|p| p.value)) {
             let d = cv - pv;
             delta = Some(d);
             if let Some(sp) = spec {
                 if let Some(min_d) = sp.min_delta {
                     if d < min_d {
                         passed = false;
-                        reason = format!(
-                            "delta {} below min_delta {}",
-                            fmt4g(d),
-                            fmt4g(min_d)
-                        );
+                        reason = format!("delta {} below min_delta {}", fmt4g(d), fmt4g(min_d));
                     }
                 }
                 if let Some(max_drop) = sp.max_delta_drop {
                     if (pv - cv) > max_drop {
                         passed = false;
-                        reason = format!(
-                            "drop {} exceeds max_delta_drop {}",
-                            fmt4g(pv - cv),
-                            fmt4g(max_drop)
-                        );
+                        reason = format!("drop {} exceeds max_delta_drop {}", fmt4g(pv - cv), fmt4g(max_drop));
                     }
                 }
             }
@@ -726,17 +635,8 @@ pub fn prompt_summary(run: &GateRun) -> String {
     if !run.comparisons.is_empty() {
         for c in &run.comparisons {
             let status = if c.passed { "PASS" } else { "FAIL" };
-            if let (Some(bv), Some(av)) = (
-                c.before.as_ref().and_then(|b| b.value),
-                c.after.value,
-            ) {
-                lines.push(format!(
-                    "- {}: {status}, {} -> {} ({})",
-                    c.name,
-                    fmt4g(bv),
-                    fmt4g(av),
-                    c.reason
-                ));
+            if let (Some(bv), Some(av)) = (c.before.as_ref().and_then(|b| b.value), c.after.value) {
+                lines.push(format!("- {}: {status}, {} -> {} ({})", c.name, fmt4g(bv), fmt4g(av), c.reason));
             } else {
                 lines.push(format!("- {}: {status}, {}", c.name, c.reason));
             }
@@ -744,15 +644,8 @@ pub fn prompt_summary(run: &GateRun) -> String {
     } else {
         for r in &run.results {
             let status = if r.ok { "PASS" } else { "FAIL" };
-            let value = r
-                .value
-                .map(|v| format!(" value={}", fmt4g(v)))
-                .unwrap_or_default();
-            let reason = if r.ok {
-                String::new()
-            } else {
-                format!(" ({})", r.error.as_deref().unwrap_or("failed"))
-            };
+            let value = r.value.map(|v| format!(" value={}", fmt4g(v))).unwrap_or_default();
+            let reason = if r.ok { String::new() } else { format!(" ({})", r.error.as_deref().unwrap_or("failed")) };
             lines.push(format!("- {}: {status}{value}{reason}", r.name));
         }
     }
@@ -805,8 +698,7 @@ fn tail(text: &str) -> String {
 }
 
 fn extract_json_number(text: &str, path: &str) -> Result<f64, GateConfigError> {
-    let data: Value = serde_json::from_str(text)
-        .map_err(|e| GateConfigError(format!("JSON parse failed: {e}")))?;
+    let data: Value = serde_json::from_str(text).map_err(|e| GateConfigError(format!("JSON parse failed: {e}")))?;
     let mut cur = &data;
     for part in path.split('.') {
         if let Some(obj) = cur.as_object() {
@@ -824,40 +716,26 @@ fn extract_json_number(text: &str, path: &str) -> Result<f64, GateConfigError> {
         }
         return Err(GateConfigError(format!("JSON path {path:?} not found")));
     }
-    cur.as_f64()
-        .ok_or_else(|| GateConfigError(format!("JSON path {path:?} did not resolve to number")))
+    cur.as_f64().ok_or_else(|| GateConfigError(format!("JSON path {path:?} did not resolve to number")))
 }
 
 fn extract_regex_number(text: &str, pattern: &str) -> Result<f64, GateConfigError> {
     let re = Regex::new(&format!("(?m){pattern}"))
         .map_err(|e| GateConfigError(format!("invalid regex {pattern:?}: {e}")))?;
-    let caps = re
-        .captures(text)
-        .ok_or_else(|| GateConfigError("regex did not match".to_string()))?;
-    let raw = caps
-        .get(1)
-        .or_else(|| caps.get(0))
-        .map(|m| m.as_str())
-        .unwrap_or("");
-    raw.parse::<f64>()
-        .map_err(|_| GateConfigError(format!("regex capture is not numeric: {raw:?}")))
+    let caps = re.captures(text).ok_or_else(|| GateConfigError("regex did not match".to_string()))?;
+    let raw = caps.get(1).or_else(|| caps.get(0)).map(|m| m.as_str()).unwrap_or("");
+    raw.parse::<f64>().map_err(|_| GateConfigError(format!("regex capture is not numeric: {raw:?}")))
 }
 
 fn check_value_thresholds(spec: &GateSpec, value: f64) -> (bool, Option<String>) {
     if let Some(min_v) = spec.min_value {
         if value < min_v {
-            return (
-                false,
-                Some(format!("value {} below min_value {}", fmt4g(value), fmt4g(min_v))),
-            );
+            return (false, Some(format!("value {} below min_value {}", fmt4g(value), fmt4g(min_v))));
         }
     }
     if let Some(max_v) = spec.max_value {
         if value > max_v {
-            return (
-                false,
-                Some(format!("value {} above max_value {}", fmt4g(value), fmt4g(max_v))),
-            );
+            return (false, Some(format!("value {} above max_value {}", fmt4g(value), fmt4g(max_v))));
         }
     }
     (true, None)

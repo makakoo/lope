@@ -14,11 +14,8 @@ impl Auditor {
         let dir = match journal_dir {
             Some(d) => d.to_path_buf(),
             None => {
-                let lope_home = std::env::var("LOPE_HOME")
-                    .ok()
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| {
+                let lope_home =
+                    std::env::var("LOPE_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
                         let h = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
                         PathBuf::from(h).join(".lope")
                     });
@@ -68,15 +65,7 @@ impl Auditor {
                 lines.push(format!("  tests: {}", phase.checks.join(", ")));
             }
             if !v.rationale.is_empty() {
-                let first: String = v
-                    .rationale
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .chars()
-                    .take(160)
-                    .collect();
+                let first: String = v.rationale.lines().next().unwrap_or("").trim().chars().take(160).collect();
                 lines.push(format!("  rationale: {first}"));
             }
             if !v.required_fixes.is_empty() {
@@ -85,10 +74,7 @@ impl Auditor {
         }
 
         lines.push("---".to_string());
-        lines.push(format!(
-            "Overall: {}",
-            if report.ok { "OK" } else { "ESCALATED" }
-        ));
+        lines.push(format!("Overall: {}", if report.ok { "OK" } else { "ESCALATED" }));
         if !report.error.is_empty() {
             lines.push(format!("Error: {}", report.error));
         }
@@ -103,22 +89,14 @@ impl Auditor {
         }
         let bullets = self.render_journal_bullets(report);
         let existed = path.exists();
-        let ends_nl = if existed {
-            file_ends_with_newline(&path)
-        } else {
-            true
-        };
+        let ends_nl = if existed { file_ends_with_newline(&path) } else { true };
         let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
         if existed && !ends_nl {
             f.write_all(b"\n")?;
         }
         f.write_all(bullets.join("\n").as_bytes())?;
         f.write_all(b"\n")?;
-        eprintln!(
-            "lope.auditor | [auditor] wrote {} bullet(s) to {}",
-            bullets.len(),
-            path.display()
-        );
+        eprintln!("lope.auditor | [auditor] wrote {} bullet(s) to {}", bullets.len(), path.display());
         Ok(path)
     }
 
@@ -159,17 +137,7 @@ impl Auditor {
 }
 
 fn today_local_filename() -> String {
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        format!(
-            "{:04}_{:02}_{:02}.md",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday
-        )
-    }
+    lope_core::time::today_journal_filename()
 }
 
 fn file_ends_with_newline(path: &Path) -> bool {

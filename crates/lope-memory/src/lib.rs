@@ -4,6 +4,9 @@
 //! uses) with `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`,
 //! `sqlite3_busy_timeout(5000)`, and `PRAGMA user_version = 1`.
 
+#[cfg(windows)]
+extern crate libsqlite3_sys;
+
 use libc::{c_char, c_double, c_int, c_void};
 use lope_core::pyjson;
 use lope_core::redaction::redact_text;
@@ -353,20 +356,8 @@ pub fn default_db_path() -> PathBuf {
 }
 
 fn utc_iso_from_epoch(secs: i64) -> String {
-    let mut t = secs as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::gmtime_r(&mut t, &mut tm);
-    }
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
-    )
+    let (year, mon, day, hour, min, sec) = lope_core::time::utc_ymd_hms(secs);
+    format!("{year:04}-{mon:02}-{day:02}T{hour:02}:{min:02}:{sec:02}")
 }
 
 pub fn now_iso() -> String {

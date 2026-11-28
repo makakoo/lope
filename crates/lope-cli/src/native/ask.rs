@@ -9,10 +9,7 @@ use lope_makakoo::{cli_apply_brain_context, cli_emit_brain_log};
 use lope_providers::request_plan::{plan_direct, Limits};
 
 fn brain_budget(m: &ArgMatches) -> Option<usize> {
-    m.try_get_one::<i64>("--brain-budget")
-        .ok()
-        .flatten()
-        .map(|n| (*n).max(1) as usize)
+    m.try_get_one::<i64>("--brain-budget").ok().flatten().map(|n| (*n).max(1) as usize)
 }
 
 pub fn run(m: &ArgMatches) -> Native {
@@ -26,16 +23,13 @@ pub fn run(m: &ArgMatches) -> Native {
         Ok(p) => p,
         Err(code) => return Native::Exit(code),
     };
-    let journal_text = format!(
-        "[[Lope]] ask: {} [[Makakoo OS]]",
-        lope_providers::pyre::head(&question, 120)
-    );
+    let journal_text = format!("[[Lope]] ask: {} [[Makakoo OS]]", lope_providers::pyre::head(&question, 120));
     simple_fanout(m, "ask", prompt, None, &journal_text)
 }
 
 /// `lope pipe` (`cli.py:_cmd_pipe`).
 pub fn run_pipe(m: &ArgMatches) -> Native {
-    if unsafe { libc::isatty(0) } == 1 {
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         eprintln!("lope pipe: no stdin detected (run with a pipe, e.g. `echo 'Q' | lope pipe`)");
         return Native::Exit(2);
     }
@@ -79,16 +73,8 @@ pub fn prepare(m: &ArgMatches, mode: &str, prompt: &str) -> Result<Prepared, Nat
     };
     let timeout = cfg.timeout_secs() as f64;
     let extra_calls = usize::from(flag(m, "--synth"));
-    let plan = plan_direct(
-        prompt,
-        mode,
-        &pool.validators,
-        &cfg.request_policy,
-        &lim,
-        timeout,
-        pool.parallel,
-        extra_calls,
-    );
+    let plan =
+        plan_direct(prompt, mode, &pool.validators, &cfg.request_policy, &lim, timeout, pool.parallel, extra_calls);
     if !plan.direct {
         return Err(Native::Delegate("request plan is not direct".into()));
     }
@@ -137,13 +123,7 @@ pub fn prepare(m: &ArgMatches, mode: &str, prompt: &str) -> Result<Prepared, Nat
 }
 
 /// Shared body of ask / pipe (DIRECT plans).
-fn simple_fanout(
-    m: &ArgMatches,
-    mode: &str,
-    prompt: String,
-    require_all: Option<bool>,
-    journal_text: &str,
-) -> Native {
+fn simple_fanout(m: &ArgMatches, mode: &str, prompt: String, require_all: Option<bool>, journal_text: &str) -> Native {
     let Prepared { cfg, pool, scope, json_mode } = match prepare(m, mode, &prompt) {
         Ok(p) => p,
         Err(n) => return n,
@@ -170,11 +150,8 @@ fn simple_fanout(
     if !ok {
         scope.ctx.budget.mark_partial(&reason);
     }
-    let synth = if ok {
-        fanout::maybe_synthesize(m, &cfg, &pool, &scope.ctx, &rows, &prompt, None, false)
-    } else {
-        None
-    };
+    let synth =
+        if ok { fanout::maybe_synthesize(m, &cfg, &pool, &scope.ctx, &rows, &prompt, None, false) } else { None };
     if json_mode {
         let mut payload = scope.ctx.budget.snapshot();
         payload["responses"] = fanout::payload("answer", &rows);

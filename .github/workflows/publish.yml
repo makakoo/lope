@@ -78,18 +78,32 @@ jobs:
             os: macos-latest
             cross: false
             smoke: native
+            archive: tar.gz
+            bin: lope
           - target: x86_64-apple-darwin
             os: macos-latest
             cross: false
             smoke: inspect
+            archive: tar.gz
+            bin: lope
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
             cross: false
             smoke: native
+            archive: tar.gz
+            bin: lope
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04
             cross: true
             smoke: qemu
+            archive: tar.gz
+            bin: lope
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            cross: false
+            smoke: windows
+            archive: zip
+            bin: lope.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -156,6 +170,7 @@ jobs:
         run: cargo build --release --locked -p lope-cli --target ${{ matrix.target }}
 
       - name: Inspect binary linkage & architecture
+        if: runner.os != 'Windows'
         run: |
           set -euo pipefail
           bin="target/${{ matrix.target }}/release/lope"
@@ -170,7 +185,8 @@ jobs:
             otool -L "$bin"
           fi
 
-      - name: Package deterministic release tarball & checksum
+      - name: Package deterministic release tarball & checksum (POSIX)
+        if: runner.os != 'Windows'
         run: |
           mkdir -p dist
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
@@ -178,6 +194,32 @@ jobs:
             --target "${{ matrix.target }}" \
             --bin "target/${{ matrix.target }}/release/lope" \
             --out-dir dist
+
+      - name: Package release zip & checksum (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = "stage\lope-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path "dist", "$stage\bin" | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\lope.exe" "$stage\bin\lope.exe"
+          Compress-Archive -Path $stage -DestinationPath "dist\lope-${{ matrix.target }}.zip" -Force
+          $hash = (Get-FileHash "dist\lope-${{ matrix.target }}.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  lope-${{ matrix.target }}.zip" | Set-Content -Encoding ascii -NoNewline "dist\lope-${{ matrix.target }}.zip.sha256"
+
+      - name: Smoke test release bundle (Windows)
+        if: matrix.smoke == 'windows'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "release-smoke-win"
+          $homeDir = Join-Path $env:RUNNER_TEMP "home-win"
+          New-Item -ItemType Directory -Force -Path $stage, $homeDir | Out-Null
+          Expand-Archive -Path "dist\lope-${{ matrix.target }}.zip" -DestinationPath $stage -Force
+          $bin = Join-Path $stage "lope-${{ matrix.target }}\bin\lope.exe"
+          $env:LOPE_HOME = Join-Path $homeDir ".lope"
+          & $bin --version
+          & $bin status
+          & $bin docs | Out-Null
+          & $bin memory stats | Out-Null
 
       - name: Smoke test release bundle (native)
         if: matrix.smoke == 'native'
@@ -236,8 +278,8 @@ jobs:
         with:
           name: lope-${{ matrix.target }}
           path: |
-            dist/lope-${{ matrix.target }}.tar.gz
-            dist/lope-${{ matrix.target }}.tar.gz.sha256
+            dist/lope-${{ matrix.target }}.${{ matrix.archive }}
+            dist/lope-${{ matrix.target }}.${{ matrix.archive }}.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -266,7 +308,7 @@ jobs:
               exit 1
             fi
             cp "$f" "release-files/$base"
-          done < <(find dist -type f \( -name '*.tar.gz' -o -name '*.sha256' \) -print0)
+          done < <(find dist -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.sha256' \) -print0)
           (
             cd release-files
             for sumfile in ./*.sha256; do
@@ -282,6 +324,7 @@ jobs:
         with:
           subject-path: |
             release-files/*.tar.gz
+            release-files/*.zip
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2

@@ -10,3 +10,6 @@ publish.workspace = true
 libc.workspace = true
 lope-core.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+libsqlite3-sys = { version = "0.30", features = ["bundled"] }

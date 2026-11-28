@@ -142,13 +142,11 @@ impl Builtin {
         timeout: f64,
         ctx: Option<&Context>,
     ) -> Result<crate::generic::Run, ProviderError> {
+        #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt;
         let path = if let Some(c) = ctx {
             if let (Some(reg), Some(call_id)) = (&c.registry, &c.call_id) {
-                let base = reg
-                    .run_work_dir(c.run_id())
-                    .unwrap_or_else(|_| std::env::temp_dir())
-                    .join(call_id);
+                let base = reg.run_work_dir(c.run_id()).unwrap_or_else(|_| std::env::temp_dir()).join(call_id);
                 let _ = std::fs::create_dir_all(&base);
                 let hex = &uuid::Uuid::new_v4().simple().to_string()[..16];
                 let p = base.join(format!("prompt-{hex}.txt"));
@@ -175,16 +173,16 @@ impl Builtin {
                 let _ = std::fs::remove_file(&self.0);
             }
         }
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|e| ProviderError::Runtime(format!("aider failed: {e}")))?;
+        let mut open_opts = std::fs::OpenOptions::new();
+        open_opts.write(true).create_new(true);
+        #[cfg(unix)]
+        open_opts.mode(0o600);
+        let mut f = open_opts.open(&path).map_err(|e| ProviderError::Runtime(format!("aider failed: {e}")))?;
         let _guard = RmGuard(path.clone());
-        f.write_all(prompt.as_bytes()).and_then(|_| f.flush()).and_then(|_| f.sync_all()).map_err(|e| {
-            ProviderError::Runtime(format!("aider failed: {e}"))
-        })?;
+        f.write_all(prompt.as_bytes())
+            .and_then(|_| f.flush())
+            .and_then(|_| f.sync_all())
+            .map_err(|e| ProviderError::Runtime(format!("aider failed: {e}")))?;
         drop(f);
         let argv = vec![
             self.binary.clone(),
@@ -368,10 +366,7 @@ pub fn diagnose_empty_opencode_stream(stdout: &str) -> String {
     if finish_reason.as_deref() == Some("error") {
         return "session ended via `reason: error` (opencode itself errored)".into();
     }
-    let types_repr = format!(
-        "[{}]",
-        event_types.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(", ")
-    );
+    let types_repr = format!("[{}]", event_types.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(", "));
     if let Some(fr) = finish_reason {
         return format!("session ended via `reason: {fr}` with no text events (types seen: {types_repr})");
     }
@@ -524,11 +519,7 @@ impl Validator for Builtin {
     fn validate(&self, prompt: &str, timeout: f64, ctx: Option<&Context>) -> ValidatorResult {
         let b = self.binary.clone();
         let t0 = lope_core::time::now();
-        let full = if self.kind == "opencode" {
-            prompt.to_string()
-        } else {
-            format!("{PAPER_REVIEW_PREFIX}{prompt}")
-        };
+        let full = if self.kind == "opencode" { prompt.to_string() } else { format!("{PAPER_REVIEW_PREFIX}{prompt}") };
         match self.kind {
             "claude" => {
                 if !self.available() {
@@ -546,7 +537,11 @@ impl Validator for Builtin {
                 let r = match run_with_group_kill(argv, Some(full), timeout, &workdir(), ctx) {
                     Ok(r) => r,
                     Err(e) => {
-                        return infra_error("claude", &format!("claude failed: {e}"), (lope_core::time::now() - t0).max(0.0))
+                        return infra_error(
+                            "claude",
+                            &format!("claude failed: {e}"),
+                            (lope_core::time::now() - t0).max(0.0),
+                        )
                     }
                 };
                 let d = (lope_core::time::now() - t0).max(0.0);
@@ -597,7 +592,11 @@ impl Validator for Builtin {
                 let r = match run_with_group_kill(argv, Some(full), timeout, &workdir(), ctx) {
                     Ok(r) => r,
                     Err(e) => {
-                        return infra_error("codex", &format!("codex failed: {e}"), (lope_core::time::now() - t0).max(0.0))
+                        return infra_error(
+                            "codex",
+                            &format!("codex failed: {e}"),
+                            (lope_core::time::now() - t0).max(0.0),
+                        )
                     }
                 };
                 let d = (lope_core::time::now() - t0).max(0.0);
@@ -677,7 +676,11 @@ impl Validator for Builtin {
                 let r = match self.run_aider_with_prompt_file(&full, timeout, ctx) {
                     Ok(r) => r,
                     Err(e) => {
-                        return infra_error("aider", &format!("aider failed: {e}"), (lope_core::time::now() - t0).max(0.0))
+                        return infra_error(
+                            "aider",
+                            &format!("aider failed: {e}"),
+                            (lope_core::time::now() - t0).max(0.0),
+                        )
                     }
                 };
                 let d = (lope_core::time::now() - t0).max(0.0);
@@ -726,11 +729,7 @@ impl Validator for Builtin {
                 if r.returncode != 0 {
                     return infra_error(
                         "opencode",
-                        &format!(
-                            "opencode exited with code {}; stderr head: {}",
-                            r.returncode,
-                            head(&r.stderr, 500)
-                        ),
+                        &format!("opencode exited with code {}; stderr head: {}", r.returncode, head(&r.stderr, 500)),
                         d,
                     );
                 }
@@ -788,17 +787,11 @@ pub fn enumerate_registered_adapters() -> Vec<String> {
     enumerate_registered_adapters_in(None, enabled)
 }
 
-pub fn enumerate_registered_adapters_in(
-    adapters_dir: Option<&std::path::Path>,
-    enabled: bool,
-) -> Vec<String> {
+pub fn enumerate_registered_adapters_in(adapters_dir: Option<&std::path::Path>, enabled: bool) -> Vec<String> {
     if !enabled {
         return Vec::new();
     }
-    let root = adapters_dir
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_else(adapters_root)
-        .join("registered");
+    let root = adapters_dir.map(std::path::Path::to_path_buf).unwrap_or_else(adapters_root).join("registered");
     let Ok(rd) = std::fs::read_dir(&root) else { return Vec::new() };
     let mut names = Vec::new();
     for entry in rd.flatten() {
@@ -820,10 +813,7 @@ pub struct MakakooAdapter {
 
 impl MakakooAdapter {
     pub fn new(adapter_name: &str) -> Self {
-        MakakooAdapter {
-            adapter_name: adapter_name.to_string(),
-            bin: resolve_makakoo_bin(),
-        }
+        MakakooAdapter { adapter_name: adapter_name.to_string(), bin: resolve_makakoo_bin() }
     }
 }
 
@@ -888,14 +878,8 @@ pub fn hydrate_makakoo_result(stdout: &str, fallback_name: &str, fallback_durati
         "INCONCLUSIVE" => VerdictStatus::Inconclusive,
         _ => VerdictStatus::InfraError,
     };
-    let confidence = vdict
-        .and_then(|v| v.get("confidence"))
-        .and_then(lope_core::config::py_float)
-        .unwrap_or(0.5);
-    let rationale = vdict
-        .and_then(|v| v.get("rationale"))
-        .map(lope_core::config::py_str)
-        .unwrap_or_default();
+    let confidence = vdict.and_then(|v| v.get("confidence")).and_then(lope_core::config::py_float).unwrap_or(0.5);
+    let rationale = vdict.and_then(|v| v.get("rationale")).map(lope_core::config::py_str).unwrap_or_default();
     let required_fixes = vdict
         .and_then(|v| v.get("required_fixes"))
         .and_then(Value::as_array)
@@ -917,20 +901,16 @@ pub fn hydrate_makakoo_result(stdout: &str, fallback_name: &str, fallback_durati
         .unwrap_or(fallback_name)
         .to_string();
     let stage = vdict.and_then(|v| v.get("stage")).and_then(Value::as_str).map(String::from);
-    let evidence_gate_triggered = vdict
-        .and_then(|v| v.get("evidence_gate_triggered"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let evidence_gate_triggered =
+        vdict.and_then(|v| v.get("evidence_gate_triggered")).and_then(Value::as_bool).unwrap_or(false);
     let top_validator_name = payload
         .get("validator_name")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_name)
         .to_string();
-    let raw_response = payload
-        .get("raw_response")
-        .map(|v| head(&lope_core::config::py_str(v), 20000).to_string())
-        .unwrap_or_default();
+    let raw_response =
+        payload.get("raw_response").map(|v| head(&lope_core::config::py_str(v), 20000).to_string()).unwrap_or_default();
     let error = payload.get("error").map(lope_core::config::py_str).unwrap_or_default();
     let flag_error_hint = payload.get("flag_error_hint").map(lope_core::config::py_str).unwrap_or_default();
 
@@ -975,7 +955,11 @@ impl Validator for MakakooAdapter {
     fn validate(&self, prompt: &str, timeout: f64, ctx: Option<&Context>) -> ValidatorResult {
         let t0 = lope_core::time::now();
         let Some(ref bin) = self.bin else {
-            return infra_error(&self.adapter_name, "makakoo binary not on PATH", (lope_core::time::now() - t0).max(0.0));
+            return infra_error(
+                &self.adapter_name,
+                "makakoo binary not on PATH",
+                (lope_core::time::now() - t0).max(0.0),
+            );
         };
         let cmd = vec![
             bin.clone(),

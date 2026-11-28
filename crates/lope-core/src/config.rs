@@ -540,35 +540,53 @@ pub fn save(cfg: &LopeCfg, path: &Path) -> std::io::Result<()> {
     let text = pyjson::dumps(&to_saved_json(cfg), &Opts::default());
     let mut lock_name = path.as_os_str().to_owned();
     lock_name.push(".lock");
-    let lock = std::fs::OpenOptions::new().create(true).append(true).read(true).open(PathBuf::from(lock_name))?;
-    let fd = std::os::unix::io::AsRawFd::as_raw_fd(&lock);
-    let locked = unsafe { libc::flock(fd, libc::LOCK_EX) } == 0;
+    let _lock = std::fs::OpenOptions::new().create(true).append(true).read(true).open(PathBuf::from(lock_name))?;
+    #[cfg(unix)]
+    let (fd, locked) = {
+        let fd = std::os::unix::io::AsRawFd::as_raw_fd(&_lock);
+        let locked = unsafe { libc::flock(fd, libc::LOCK_EX) } == 0;
+        (fd, locked)
+    };
     let result = (|| {
         let mut tmp = tempfile_in(parent)?;
         tmp.1.write_all(text.as_bytes())?;
         tmp.1.flush()?;
         tmp.1.sync_all()?;
-        if let Err(e) = std::fs::rename(&tmp.0, path) {
+        drop(tmp.1);
+        #[cfg(windows)]
+        let rename_res = std::fs::rename(&tmp.0, path).or_else(|_| {
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(&tmp.0, path)
+        });
+        #[cfg(not(windows))]
+        let rename_res = std::fs::rename(&tmp.0, path);
+        if let Err(e) = rename_res {
             let _ = std::fs::remove_file(&tmp.0);
             return Err(e);
         }
         Ok(())
     })();
+    #[cfg(unix)]
     if locked {
         unsafe { libc::flock(fd, libc::LOCK_UN) };
     }
     result
 }
 
-/// `tempfile.mkstemp(dir=..., suffix=".tmp")`: `tmp` + 8 random chars, 0600.
+/// `tempfile.mkstemp(dir=..., suffix=".tmp")`: `tmp` + 8 random chars, 0600 on Unix.
 pub fn tempfile_in(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
     for _ in 0..100 {
         let bytes = uuid::Uuid::new_v4().into_bytes();
         let name: String = bytes[..8].iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect();
         let p = dir.join(format!("tmp{name}.tmp"));
-        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p) {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        match opts.open(&p) {
             Ok(f) => return Ok((p, f)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),

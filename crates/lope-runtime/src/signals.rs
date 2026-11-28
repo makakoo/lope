@@ -6,12 +6,14 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 static RECEIVED: AtomicI32 = AtomicI32::new(0);
 
+#[cfg(unix)]
 extern "C" fn handler(sig: libc::c_int) {
     RECEIVED.store(sig, Ordering::SeqCst);
 }
 
-/// Install handlers for INT/TERM/HUP. Idempotent.
+/// Install handlers for INT/TERM/HUP on Unix (no-op on Windows). Idempotent.
 pub fn install() {
+    #[cfg(unix)]
     unsafe {
         for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
             libc::signal(s, handler as *const () as libc::sighandler_t);

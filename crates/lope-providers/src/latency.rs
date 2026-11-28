@@ -4,6 +4,7 @@
 use lope_core::pyjson::{self, Opts};
 use serde_json::{json, Value};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
@@ -66,10 +67,22 @@ pub fn record(validator: &str, duration: f64, outcome: &str) {
         let dir = path.parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&dir)?;
         let tmp = dir.join(format!(".latency-{}.tmp", &uuid::Uuid::new_v4().simple().to_string()[..8]));
-        let mut fh = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut fh = opts.open(&tmp)?;
         fh.write_all(pyjson::dumps(&data, &Opts::compact_sorted()).as_bytes())?;
         fh.sync_all()?;
-        std::fs::rename(&tmp, &path).inspect_err(|_| {
+        drop(fh);
+        #[cfg(windows)]
+        let res = std::fs::rename(&tmp, &path).or_else(|_| {
+            let _ = std::fs::remove_file(&path);
+            std::fs::rename(&tmp, &path)
+        });
+        #[cfg(not(windows))]
+        let res = std::fs::rename(&tmp, &path);
+        res.inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })
     })();

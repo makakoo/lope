@@ -54,6 +54,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
+name = "cc"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95e45cf2980b2d467be49a9ed942c9179b701063a7ca3d037de7ee9bd67f8d66"
+dependencies = [
+ "find-msvc-tools",
+ "shlex",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -147,6 +157,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "find-msvc-tools"
+version = "0.1.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -237,6 +253,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libsqlite3-sys"
+version = "0.30.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e99fb7a497b1e3339bc746195567ed8d3e24945ecd636e3619d20b9de9e9149"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -244,7 +271,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lope-cli"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "clap",
  "fancy-regex",
@@ -264,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "lope-compat"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "clap",
  "libc",
@@ -274,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "lope-core"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "libc",
  "regex",
@@ -286,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "lope-engine"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "fancy-regex",
  "libc",
@@ -304,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "lope-flow"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "lope-core",
  "lope-engine",
@@ -318,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "lope-makakoo"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "libc",
  "lope-core",
@@ -329,16 +356,17 @@ dependencies = [
 
 [[package]]
 name = "lope-memory"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "libc",
+ "libsqlite3-sys",
  "lope-core",
  "serde_json",
 ]
 
 [[package]]
 name = "lope-providers"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "fancy-regex",
  "libc",
@@ -354,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "lope-runtime"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "libc",
  "lope-core",
@@ -367,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "lope-state"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "libc",
  "lope-core",
@@ -394,6 +422,12 @@ name = "pin-project-lite"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+
+[[package]]
+name = "pkg-config"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "proc-macro2"
@@ -524,6 +558,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "shlex"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -575,6 +615,12 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version_check"

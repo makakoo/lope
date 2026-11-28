@@ -24,6 +24,26 @@ fn ps_bin() -> PathBuf {
     })
 }
 
+/// Terminate a single process forcefully.
+pub fn kill_pid_force(pid: u32) {
+    #[cfg(unix)]
+    {
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+}
+
 /// Run a command with a timeout; returns (exit ok, stdout) or None on
 /// spawn failure / timeout.
 pub fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<(bool, String)> {
@@ -37,14 +57,14 @@ pub fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<(bool, S
         Ok(Ok(out)) => Some((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())),
         Ok(Err(_)) => None,
         Err(_) => {
-            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            kill_pid_force(pid);
             None
         }
     }
 }
 
 /// `process_start_fingerprint(pid)`: `proc:<starttime>` on Linux, else
-/// `ps:<lstart, whitespace-normalised>`.
+/// `ps:<lstart, whitespace-normalised>` (or `win:<pid>` on Windows).
 pub fn start_fingerprint(pid: i64) -> Option<String> {
     start_fingerprint_timeout(pid, Duration::from_secs(2))
 }
@@ -54,19 +74,31 @@ pub fn start_fingerprint_timeout(pid: i64, timeout: Duration) -> Option<String> 
     if pid <= 0 {
         return None;
     }
-    if let Ok(raw) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        if let Some((_, tail)) = raw.rsplit_once(')') {
-            if let Some(v) = tail.split_whitespace().nth(19) {
-                return Some(format!("proc:{v}"));
+    #[cfg(windows)]
+    {
+        let _ = timeout;
+        if pid == std::process::id() as i64 {
+            return Some(format!("win:{pid}"));
+        }
+        return (!state(pid).is_empty()).then(|| format!("win:{pid}"));
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(raw) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            if let Some((_, tail)) = raw.rsplit_once(')') {
+                if let Some(v) = tail.split_whitespace().nth(19) {
+                    return Some(format!("proc:{v}"));
+                }
             }
         }
-    }
-    let (ok, out) = run_with_timeout(Command::new(ps_bin()).args(["-p", &pid.to_string(), "-o", "lstart="]), timeout)?;
-    let value = out.trim();
-    if ok && !value.is_empty() {
-        Some(format!("ps:{}", value.split_whitespace().collect::<Vec<_>>().join(" ")))
-    } else {
-        None
+        let (ok, out) =
+            run_with_timeout(Command::new(ps_bin()).args(["-p", &pid.to_string(), "-o", "lstart="]), timeout)?;
+        let value = out.trim();
+        if ok && !value.is_empty() {
+            Some(format!("ps:{}", value.split_whitespace().collect::<Vec<_>>().join(" ")))
+        } else {
+            None
+        }
     }
 }
 
@@ -75,19 +107,43 @@ pub fn state(pid: i64) -> String {
     if pid <= 0 {
         return String::new();
     }
-    run_with_timeout(Command::new(ps_bin()).args(["-p", &pid.to_string(), "-o", "stat="]), Duration::from_secs(2))
-        .map(|(_, out)| out.trim().to_string())
-        .unwrap_or_default()
+    #[cfg(windows)]
+    {
+        if pid == std::process::id() as i64 {
+            return "R".to_string();
+        }
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = Command::new("tasklist");
+        cmd.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).creation_flags(CREATE_NO_WINDOW);
+        match run_with_timeout(&mut cmd, Duration::from_secs(2)) {
+            Some((true, out)) if out.contains(&format!(",\"{pid}\",")) => "R".to_string(),
+            _ => String::new(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        run_with_timeout(Command::new(ps_bin()).args(["-p", &pid.to_string(), "-o", "stat="]), Duration::from_secs(2))
+            .map(|(_, out)| out.trim().to_string())
+            .unwrap_or_default()
+    }
 }
 
 pub fn hostname() -> String {
-    let mut buf = [0u8; 256];
-    let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
-    if rc != 0 {
-        return String::new();
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        let rc = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+        if rc != 0 {
+            return String::new();
+        }
+        let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+        String::from_utf8_lossy(&buf[..end]).into_owned()
     }
-    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..end]).into_owned()
+    #[cfg(not(unix))]
+    {
+        std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "windows".to_string())
+    }
 }
 
 /// `boot_fingerprint()`: sha256("hostname|boot identity"). Cached per process
@@ -108,10 +164,17 @@ pub fn boot_fingerprint() -> String {
 
 /// Fallback for `platform.platform()` (only reached if `ps` fails for pid 1).
 fn python_platform() -> String {
-    let mut u: libc::utsname = unsafe { std::mem::zeroed() };
-    unsafe { libc::uname(&mut u) };
-    let f = |a: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(a.as_ptr()) }.to_string_lossy().into_owned();
-    format!("{}-{}-{}", f(&u.sysname), f(&u.release), f(&u.machine))
+    #[cfg(unix)]
+    {
+        let mut u: libc::utsname = unsafe { std::mem::zeroed() };
+        unsafe { libc::uname(&mut u) };
+        let f = |a: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(a.as_ptr()) }.to_string_lossy().into_owned();
+        format!("{}-{}-{}", f(&u.sysname), f(&u.release), f(&u.machine))
+    }
+    #[cfg(not(unix))]
+    {
+        format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+    }
 }
 
 /// `process_identity(pid)`.

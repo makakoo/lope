@@ -41,11 +41,16 @@ pub fn lope_home_get_default() -> PathBuf {
     }
 }
 
-/// `os.path.expanduser("~")`: $HOME, else the passwd entry.
+/// `os.path.expanduser("~")`: $HOME, else the passwd entry (Unix) or USERPROFILE (Windows).
 pub fn home_dir() -> PathBuf {
-    if let Some(h) = std::env::var_os("HOME") {
+    if let Some(h) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(h);
     }
+    #[cfg(windows)]
+    if let Some(h) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        return PathBuf::from(h);
+    }
+    #[cfg(unix)]
     unsafe {
         let pw = libc::getpwuid(libc::getuid());
         if !pw.is_null() && !(*pw).pw_dir.is_null() {
@@ -53,33 +58,81 @@ pub fn home_dir() -> PathBuf {
             return PathBuf::from(std::ffi::OsStr::from_encoded_bytes_unchecked(s.to_bytes()));
         }
     }
-    PathBuf::from("/")
+    #[cfg(windows)]
+    {
+        PathBuf::from("C:\\")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/")
+    }
 }
 
 /// `shutil.which(name)`: first executable regular file on $PATH (or the
-/// name itself if it contains a `/`).
+/// name itself if it contains a path separator).
 pub fn which(name: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let is_exec = |p: &std::path::Path| {
-        std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
-            && unsafe {
-                let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap_or_default();
-                libc::access(c.as_ptr(), libc::X_OK) == 0
-            }
-    };
-    if name.contains('/') {
-        let p = PathBuf::from(name);
-        return is_exec(&p).then_some(p);
-    }
-    let path = std::env::var_os("PATH").unwrap_or_else(|| std::ffi::OsString::from("/bin:/usr/bin"));
-    for dir in std::env::split_paths(&path) {
-        let dir = if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir };
-        let p = dir.join(name);
-        if is_exec(&p) {
-            return Some(p);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let is_exec = |p: &std::path::Path| {
+            std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+                && unsafe {
+                    let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap_or_default();
+                    libc::access(c.as_ptr(), libc::X_OK) == 0
+                }
+        };
+        if name.contains('/') {
+            let p = PathBuf::from(name);
+            return is_exec(&p).then_some(p);
         }
+        let path = std::env::var_os("PATH").unwrap_or_else(|| std::ffi::OsString::from("/bin:/usr/bin"));
+        for dir in std::env::split_paths(&path) {
+            let dir = if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir };
+            let p = dir.join(name);
+            if is_exec(&p) {
+                return Some(p);
+            }
+        }
+        None
     }
-    None
+    #[cfg(not(unix))]
+    {
+        let pathext: Vec<String> = std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_string())
+            .split(';')
+            .map(|e| e.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect();
+        let candidates_for = |base: &std::path::Path| -> Vec<PathBuf> {
+            let mut out = vec![base.to_path_buf()];
+            let has_ext = base.extension().is_some();
+            if !has_ext {
+                let s = base.as_os_str().to_string_lossy().into_owned();
+                for ext in &pathext {
+                    out.push(PathBuf::from(format!("{s}{ext}")));
+                }
+            }
+            out
+        };
+        if name.contains('/') || name.contains('\\') {
+            for p in candidates_for(std::path::Path::new(name)) {
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+            return None;
+        }
+        let path = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path) {
+            let dir = if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir };
+            for p in candidates_for(&dir.join(name)) {
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]

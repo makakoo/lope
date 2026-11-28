@@ -46,7 +46,7 @@ pub fn defaults<'a>(available: &[&'a CliInfo]) -> Vec<&'a CliInfo> {
 }
 
 fn is_interactive() -> bool {
-    unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }
+    std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stdout())
 }
 
 pub fn run_selector(available: &[&'static CliInfo]) -> LopeCfg {
@@ -80,16 +80,11 @@ pub fn run_selector(available: &[&'static CliInfo]) -> LopeCfg {
     }
 
     let default_names: Vec<&str> = defs.iter().map(|c| c.name).collect();
-    let default_display = if default_names.is_empty() {
-        "[none detected]".to_string()
-    } else {
-        default_names.join(",")
-    };
+    let default_display =
+        if default_names.is_empty() { "[none detected]".to_string() } else { default_names.join(",") };
 
     out.blank();
-    out.line(format!(
-        "Select validators (comma-separated numbers, or Enter for defaults [{default_display}]):"
-    ));
+    out.line(format!("Select validators (comma-separated numbers, or Enter for defaults [{default_display}]):"));
     out.flush();
     print!("> ");
     let _ = std::io::stdout().flush();

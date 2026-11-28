@@ -14,7 +14,9 @@ use lope_state::registry::RunRegistry;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -103,6 +105,7 @@ impl Io {
     }
 }
 
+#[cfg(unix)]
 fn returncode(status: i32) -> i32 {
     if libc::WIFEXITED(status) {
         libc::WEXITSTATUS(status)
@@ -175,7 +178,11 @@ fn terminate_and_reap(p: &Provider, io: &mut Io, rx: &Receiver<Ev>, budget: f64)
     let targeted = i64::from(!already_exited);
     let mut group_absent;
     if !already_exited {
-        group_absent = platform::signal_group(p.pgid, libc::SIGTERM) == "already_exited";
+        #[cfg(unix)]
+        let sig_term = libc::SIGTERM;
+        #[cfg(not(unix))]
+        let sig_term = 15;
+        group_absent = platform::signal_group(p.pgid, sig_term) == "already_exited";
         io.pump_until(rx, left(TERM_GRACE), |io| io.exited.is_some());
     } else {
         // Leader gone. Fast path: nothing left in the group.
@@ -183,18 +190,26 @@ fn terminate_and_reap(p: &Provider, io: &mut Io, rx: &Receiver<Ev>, budget: f64)
             Group::Empty => group_absent = true,
             _ => {
                 // Spec 01 §7: give lingering descendants a TERM grace first.
-                platform::signal_group(p.pgid, libc::SIGTERM);
+                #[cfg(unix)]
+                let sig_term = libc::SIGTERM;
+                #[cfg(not(unix))]
+                let sig_term = 15;
+                platform::signal_group(p.pgid, sig_term);
                 group_absent = wait_group_empty(p.pgid, left(TERM_GRACE)) == Group::Empty;
             }
         }
     }
     let mut kill_result = "already_exited".to_string();
     if !group_absent {
-        kill_result = platform::signal_group(p.pgid, libc::SIGKILL);
+        #[cfg(unix)]
+        let sig_kill = libc::SIGKILL;
+        #[cfg(not(unix))]
+        let sig_kill = 9;
+        kill_result = platform::signal_group(p.pgid, sig_kill);
         group_absent = kill_result == "already_exited";
     }
     if io.exited.is_none() {
-        unsafe { libc::kill(p.pid, libc::SIGKILL) };
+        lope_state::process::kill_pid_force(p.pid as u32);
     }
     if !io.pump_until(rx, left(KILL_GRACE), |io| io.exited.is_some()) {
         return ("cleanup_failed:child_not_reaped".into(), targeted);
@@ -290,10 +305,17 @@ fn provider_env(spec: &Value) -> Vec<(String, String)> {
 /// Python-style spawn error text (`FileNotFoundError: [Errno 2] ...: 'x'`).
 fn spawn_error(e: &std::io::Error, target: &str) -> String {
     let code = e.raw_os_error().unwrap_or(0);
+    #[cfg(unix)]
     let class = match code {
         libc::ENOENT => "FileNotFoundError",
         libc::EACCES | libc::EPERM => "PermissionError",
         libc::ENOTDIR => "NotADirectoryError",
+        _ => "OSError",
+    };
+    #[cfg(not(unix))]
+    let class = match e.kind() {
+        std::io::ErrorKind::NotFound => "FileNotFoundError",
+        std::io::ErrorKind::PermissionDenied => "PermissionError",
         _ => "OSError",
     };
     format!(
@@ -343,6 +365,7 @@ pub fn run_provider(spec: &Value, ctl: Box<dyn Read + Send>) -> Value {
     if let Some(c) = &cwd {
         cmd.current_dir(c);
     }
+    #[cfg(unix)]
     unsafe {
         cmd.pre_exec(|| {
             // start_new_session=True, plus Python's restore_signals.
@@ -352,9 +375,21 @@ pub fn run_provider(spec: &Value, ctl: Box<dyn Read + Send>) -> Value {
             Ok(())
         });
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as WinCommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     if let Some(c) = &cwd {
         if !c.is_dir() {
+            #[cfg(unix)]
             let e = std::io::Error::from_raw_os_error(if c.exists() { libc::ENOTDIR } else { libc::ENOENT });
+            #[cfg(not(unix))]
+            let e = std::io::Error::new(
+                if c.exists() { std::io::ErrorKind::Other } else { std::io::ErrorKind::NotFound },
+                "invalid working directory",
+            );
             return launch_error(&spawn_error(&e, &c.display().to_string()));
         }
     }
@@ -363,6 +398,7 @@ pub fn run_provider(spec: &Value, ctl: Box<dyn Read + Send>) -> Value {
         Err(e) => return launch_error(&spawn_error(&e, &command[0])),
     };
     let pid = child.id() as i32;
+    #[cfg(unix)]
     let pgid = {
         let g = unsafe { libc::getpgid(pid) };
         if g > 0 {
@@ -371,6 +407,8 @@ pub fn run_provider(spec: &Value, ctl: Box<dyn Read + Send>) -> Value {
             pid
         }
     };
+    #[cfg(not(unix))]
+    let pgid = pid;
     let provider = Provider { pid, pgid };
     // FR13 + parent death: TERM to the supervisor kills the provider group.
     SUPERVISED_PGID.store(pgid, std::sync::atomic::Ordering::SeqCst);
@@ -388,22 +426,32 @@ pub fn run_provider(spec: &Value, ctl: Box<dyn Read + Send>) -> Value {
     }
     {
         let tx = tx.clone();
-        std::thread::spawn(move || {
-            let mut status = 0;
-            loop {
-                let r = unsafe { libc::waitpid(pid, &mut status, 0) };
-                if r == pid {
-                    let _ = tx.send(Ev::Exit(returncode(status)));
-                    return;
+        #[cfg(unix)]
+        {
+            std::thread::spawn(move || {
+                let mut status = 0;
+                loop {
+                    let r = unsafe { libc::waitpid(pid, &mut status, 0) };
+                    if r == pid {
+                        let _ = tx.send(Ev::Exit(returncode(status)));
+                        return;
+                    }
+                    if r < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                        let _ = tx.send(Ev::Exit(-1));
+                        return;
+                    }
                 }
-                if r < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                    let _ = tx.send(Ev::Exit(-1));
-                    return;
-                }
-            }
-        });
-        // `child` is reaped by the thread above; forget the std handle.
-        std::mem::forget(child);
+            });
+            // `child` is reaped by the thread above; forget the std handle.
+            std::mem::forget(child);
+        }
+        #[cfg(not(unix))]
+        {
+            std::thread::spawn(move || {
+                let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+                let _ = tx.send(Ev::Exit(code));
+            });
+        }
     }
     {
         let tx = tx.clone();
@@ -641,6 +689,7 @@ fn launch_error(reason: &str) -> Value {
 
 static SUPERVISED_PGID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+#[cfg(unix)]
 extern "C" fn on_term(_sig: libc::c_int) {
     // Syscall-only path (supervisor.py:_run_provider): kill the owned group.
     let pgid = SUPERVISED_PGID.load(std::sync::atomic::Ordering::SeqCst);
@@ -650,7 +699,7 @@ extern "C" fn on_term(_sig: libc::c_int) {
     unsafe { libc::_exit(143) };
 }
 
-/// `_write_result`: `.<name>.tmp` (0600), fsync, replace.
+/// `_write_result`: `.<name>.tmp` (0600 on Unix), fsync, replace.
 pub fn write_result(path: &Path, payload: &Value) -> std::io::Result<()> {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p)?;
@@ -658,10 +707,25 @@ pub fn write_result(path: &Path, payload: &Value) -> std::io::Result<()> {
     let tmp = path.with_file_name(format!(".{}.tmp", path.file_name().unwrap().to_string_lossy()));
     let text = pyjson::dumps(payload, &Opts { separators: Some((",", ":")), ..Opts::default() });
     let r = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut f = opts.open(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
-        std::fs::rename(&tmp, path)
+        drop(f);
+        #[cfg(windows)]
+        {
+            std::fs::rename(&tmp, path).or_else(|_| {
+                let _ = std::fs::remove_file(path);
+                std::fs::rename(&tmp, path)
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            std::fs::rename(&tmp, path)
+        }
     })();
     let _ = std::fs::remove_file(&tmp);
     r
@@ -673,6 +737,7 @@ pub fn main(args: &[String]) -> i32 {
         eprintln!("usage: lope-supervisor RESULT_PATH");
         return 2;
     }
+    #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t);
     }

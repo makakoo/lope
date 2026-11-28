@@ -16,7 +16,9 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -73,17 +75,14 @@ impl MakakooDetection {
                 self.reason.clone()
             }));
         }
-        self.bin.as_deref().ok_or_else(|| {
-            MakakooBridgeError::NotDetected("Makakoo not detected".to_string())
-        })
+        self.bin.as_deref().ok_or_else(|| MakakooBridgeError::NotDetected("Makakoo not detected".to_string()))
     }
 
     pub fn require_home(&self) -> Result<&Path, MakakooBridgeError> {
         match self.home.as_deref() {
             Some(p) if p.is_dir() => Ok(p),
             _ => Err(MakakooBridgeError::NotDetected(
-                "MAKAKOO_HOME is not set or not a directory; cannot read or write the Makakoo Brain"
-                    .to_string(),
+                "MAKAKOO_HOME is not set or not a directory; cannot read or write the Makakoo Brain".to_string(),
             )),
         }
     }
@@ -124,31 +123,19 @@ fn which_in_path(bin_name: &str, path_var: &str) -> Option<PathBuf> {
 
 pub fn detect_makakoo(env: Option<&HashMap<String, String>>) -> MakakooDetection {
     let home_str = get_env_val(ENV_HOME, env).trim().to_string();
-    let home = if home_str.is_empty() {
-        None
-    } else {
-        Some(expand_tilde(&home_str, env))
-    };
+    let home = if home_str.is_empty() { None } else { Some(expand_tilde(&home_str, env)) };
 
     let explicit = get_env_val(ENV_BIN, env).trim().to_string();
     if !explicit.is_empty() {
         let p = PathBuf::from(&explicit);
         if p.is_file() {
-            return MakakooDetection {
-                available: true,
-                bin: Some(p),
-                home,
-                reason: String::new(),
-            };
+            return MakakooDetection { available: true, bin: Some(p), home, reason: String::new() };
         }
         return MakakooDetection {
             available: false,
             bin: Some(p),
             home,
-            reason: format!(
-                "MAKAKOO_BIN='{}' does not exist; rerun without --brain-* flags or fix the path",
-                explicit
-            ),
+            reason: format!("MAKAKOO_BIN='{}' does not exist; rerun without --brain-* flags or fix the path", explicit),
         };
     }
 
@@ -157,19 +144,15 @@ pub fn detect_makakoo(env: Option<&HashMap<String, String>>) -> MakakooDetection
         None => std::env::var("PATH").unwrap_or_default(),
     };
     if let Some(discovered) = which_in_path("makakoo", &path_var) {
-        return MakakooDetection {
-            available: true,
-            bin: Some(discovered),
-            home,
-            reason: String::new(),
-        };
+        return MakakooDetection { available: true, bin: Some(discovered), home, reason: String::new() };
     }
 
     MakakooDetection {
         available: false,
         bin: None,
         home,
-        reason: "Makakoo not detected; rerun without --brain-* flags, set MAKAKOO_BIN, or install Makakoo OS".to_string(),
+        reason: "Makakoo not detected; rerun without --brain-* flags, set MAKAKOO_BIN, or install Makakoo OS"
+            .to_string(),
     }
 }
 
@@ -185,9 +168,7 @@ fn is_box_drawing_char(c: char) -> bool {
 /// and treat `(no hits)` as empty.
 pub fn clean_brain_search_output(raw: &str) -> String {
     static ANSI_RE: OnceLock<Regex> = OnceLock::new();
-    let ansi_re = ANSI_RE.get_or_init(|| {
-        Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)").unwrap()
-    });
+    let ansi_re = ANSI_RE.get_or_init(|| Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)").unwrap());
 
     let without_ansi = ansi_re.replace_all(raw, "");
     let mut cleaned_lines = Vec::new();
@@ -238,20 +219,24 @@ fn run_makakoo_subproc(
     env: Option<&HashMap<String, String>>,
 ) -> Result<SubprocOutput, String> {
     let mut cmd = Command::new(bin);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(env_map) = env {
         for (k, v) in env_map {
             cmd.env(k, v);
         }
     }
+    #[cfg(unix)]
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
             Ok(())
         });
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as WinCommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let pgid = child.id() as i32;
@@ -277,12 +262,19 @@ fn run_makakoo_subproc(
             Ok(None) => {
                 if Instant::now() >= deadline {
                     timed_out = true;
-                    unsafe {
-                        libc::killpg(pgid, libc::SIGTERM);
+                    #[cfg(unix)]
+                    {
+                        unsafe {
+                            libc::killpg(pgid, libc::SIGTERM);
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                        unsafe {
+                            libc::killpg(pgid, libc::SIGKILL);
+                        }
                     }
-                    std::thread::sleep(Duration::from_millis(100));
-                    unsafe {
-                        libc::killpg(pgid, libc::SIGKILL);
+                    #[cfg(not(unix))]
+                    {
+                        let _ = child.kill();
                     }
                     let _ = child.wait();
                     break None;
@@ -292,17 +284,15 @@ fn run_makakoo_subproc(
             Err(_) => break None,
         }
     };
+    #[cfg(unix)]
     unsafe {
         libc::killpg(pgid, libc::SIGKILL);
     }
+    #[cfg(not(unix))]
+    let _ = pgid;
     let stdout = out_handle.join().unwrap_or_default();
     let stderr = err_handle.join().unwrap_or_default();
-    Ok(SubprocOutput {
-        returncode: status.and_then(|s| s.code()),
-        stdout,
-        stderr,
-        timed_out,
-    })
+    Ok(SubprocOutput { returncode: status.and_then(|s| s.code()), stdout, stderr, timed_out })
 }
 
 pub fn query_brain(
@@ -312,9 +302,7 @@ pub fn query_brain(
     env: Option<&HashMap<String, String>>,
 ) -> Result<String, MakakooBridgeError> {
     if query.trim().is_empty() {
-        return Err(MakakooBridgeError::InvalidInput(
-            "query_brain requires a non-empty query".to_string(),
-        ));
+        return Err(MakakooBridgeError::InvalidInput("query_brain requires a non-empty query".to_string()));
     }
 
     let detection = detect_makakoo(env);
@@ -323,9 +311,7 @@ pub fn query_brain(
     let res = run_makakoo_subproc(bin, &["search", query], timeout_s, env)
         .map_err(|e| MakakooBridgeError::QueryError(format!("makakoo search failed: {e}")))?;
     if res.timed_out {
-        return Err(MakakooBridgeError::QueryError(format!(
-            "makakoo search failed: timed out after {timeout_s}s"
-        )));
+        return Err(MakakooBridgeError::QueryError(format!("makakoo search failed: timed out after {timeout_s}s")));
     }
     if res.returncode != Some(0) {
         let first_line = res.stderr.trim().lines().next().unwrap_or("");
@@ -336,9 +322,7 @@ pub fn query_brain(
         };
         let redacted = redact_for_brain(&snippet);
         let capped: String = redacted.chars().take(300).collect();
-        return Err(MakakooBridgeError::QueryError(format!(
-            "makakoo search failed: {capped}"
-        )));
+        return Err(MakakooBridgeError::QueryError(format!("makakoo search failed: {capped}")));
     }
 
     let cleaned = clean_brain_search_output(&res.stdout);
@@ -361,10 +345,7 @@ pub fn query_brain(
         Some(pos) => &slice[..pos],
         None => slice,
     };
-    Ok(format!(
-        "{}\n[…truncated to fit context budget]",
-        truncated.trim_end()
-    ))
+    Ok(format!("{}\n[…truncated to fit context budget]", truncated.trim_end()))
 }
 
 /// Format the prepended context block consumed by validator prompts (`FR28`, `A13`).
@@ -398,17 +379,7 @@ pub fn prepend_context_once(prompt: &str, block: &str) -> String {
 
 /// Local-date journal filename `YYYY_MM_DD.md` (`DEC-10`, `FR29`).
 pub fn today_local_journal_filename() -> String {
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        format!(
-            "{:04}_{:02}_{:02}.md",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday
-        )
-    }
+    lope_core::time::today_journal_filename()
 }
 
 pub fn write_brain_journal(
@@ -420,18 +391,13 @@ pub fn write_brain_journal(
     let home = detection.require_home()?;
 
     let journal_dir = home.join("data").join("Brain").join("journals");
-    fs::create_dir_all(&journal_dir)
-        .map_err(|e| MakakooBridgeError::Io(format!("cannot create journal dir: {e}")))?;
-    let fname = filename_override
-        .map(|s| s.to_string())
-        .unwrap_or_else(today_local_journal_filename);
+    fs::create_dir_all(&journal_dir).map_err(|e| MakakooBridgeError::Io(format!("cannot create journal dir: {e}")))?;
+    let fname = filename_override.map(|s| s.to_string()).unwrap_or_else(today_local_journal_filename);
     let target = journal_dir.join(fname);
 
     let redacted = redact_for_brain(markdown).trim().to_string();
     if redacted.is_empty() {
-        return Err(MakakooBridgeError::InvalidInput(
-            "write_brain_journal requires non-empty markdown".to_string(),
-        ));
+        return Err(MakakooBridgeError::InvalidInput("write_brain_journal requires non-empty markdown".to_string()));
     }
 
     let mut lines = Vec::new();
@@ -458,14 +424,17 @@ pub fn write_brain_journal(
             .append(true)
             .open(&target)
             .map_err(|e| MakakooBridgeError::Io(format!("cannot open journal: {e}")))?;
-        let fd = file.as_raw_fd();
-        let rc = unsafe { libc::flock(fd, libc::LOCK_EX) };
-        if rc != 0 {
-            return Err(MakakooBridgeError::Io(
-                "failed to acquire exclusive lock on Brain journal".to_string(),
-            ));
-        }
+        #[cfg(unix)]
+        let fd = {
+            let fd = file.as_raw_fd();
+            let rc = unsafe { libc::flock(fd, libc::LOCK_EX) };
+            if rc != 0 {
+                return Err(MakakooBridgeError::Io("failed to acquire exclusive lock on Brain journal".to_string()));
+            }
+            fd
+        };
         let write_res = file.write_all(body.as_bytes()).and_then(|_| file.flush());
+        #[cfg(unix)]
         let _ = unsafe { libc::flock(fd, libc::LOCK_UN) };
         write_res.map_err(|e| MakakooBridgeError::Io(format!("cannot write journal: {e}")))?;
     }
@@ -486,25 +455,15 @@ pub fn write_auto_memory(
     let detection = detect_makakoo(env);
     let home = detection.require_home()?;
 
-    let flag_value = get_env_val(ENV_AUTOMEMORY, env)
-        .trim()
-        .to_ascii_lowercase();
+    let flag_value = get_env_val(ENV_AUTOMEMORY, env).trim().to_ascii_lowercase();
     if !TRUTHY_TOKENS.contains(&flag_value.as_str()) {
         return Err(MakakooBridgeError::AutoMemoryDisabled(format!(
             "set {ENV_AUTOMEMORY}=1 to enable Lope auto-memory writes"
         )));
     }
 
-    let safe_raw: String = name
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect();
+    let safe_raw: String =
+        name.chars().map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' { ch } else { '-' }).collect();
     let safe = safe_raw.trim_matches('-');
     if safe.is_empty() {
         return Err(MakakooBridgeError::InvalidInput(
@@ -513,15 +472,12 @@ pub fn write_auto_memory(
     }
 
     let auto_dir = home.join("data").join("auto-memory");
-    fs::create_dir_all(&auto_dir)
-        .map_err(|e| MakakooBridgeError::Io(format!("cannot create auto-memory dir: {e}")))?;
+    fs::create_dir_all(&auto_dir).map_err(|e| MakakooBridgeError::Io(format!("cannot create auto-memory dir: {e}")))?;
     let target = auto_dir.join(format!("lope-{safe}.md"));
 
     let redacted = redact_for_brain(markdown).trim().to_string();
     if redacted.is_empty() {
-        return Err(MakakooBridgeError::InvalidInput(
-            "write_auto_memory requires non-empty markdown".to_string(),
-        ));
+        return Err(MakakooBridgeError::InvalidInput("write_auto_memory requires non-empty markdown".to_string()));
     }
 
     fs::write(&target, format!("{redacted}\n"))
@@ -549,28 +505,18 @@ pub fn format_review_journal_line(
         "[[Lope]] consensus review of `{target_path}`: {merged_count} merged finding(s), {confirmed_count} confirmed."
     )];
     if let Some(top) = top_finding {
-        let mut location = if top.file.is_empty() {
-            "(no file)".to_string()
-        } else {
-            top.file.clone()
-        };
+        let mut location = if top.file.is_empty() { "(no file)".to_string() } else { top.file.clone() };
         if let Some(line) = top.line {
             location.push_str(&format!(":{line}"));
         }
-        let agreement = if top.agreement.is_empty() {
-            "—"
-        } else {
-            top.agreement.as_str()
-        };
+        let agreement = if top.agreement.is_empty() { "—" } else { top.agreement.as_str() };
         let score_text = match top.score {
             Some(s) => format!(", score {s:.2}"),
             None => String::new(),
         };
         let first_line = top.message.trim().lines().next().unwrap_or("");
         let msg: String = first_line.chars().take(120).collect();
-        bits.push(format!(
-            "Top: {msg} at `{location}` ({agreement}{score_text})."
-        ));
+        bits.push(format!("Top: {msg} at `{location}` ({agreement}{score_text})."));
     }
     bits.push("[[Makakoo OS]]".to_string());
     if let Some(h) = memory_hash {
