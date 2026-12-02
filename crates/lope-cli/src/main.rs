@@ -3,10 +3,55 @@
 
 mod native;
 
-use lope_compat::route::{self, Route, RouterEnv};
+use lope_compat::route::{self, DelegateReason, Route, RouterEnv};
 use lope_compat::{delegate, normalize::Rewrites};
+use lope_core::config::{self, ConfigLoadState};
 use std::ffi::OsString;
 use std::process::exit;
+
+/// Refuse to delegate a mutating command (`team enable|disable|remove|add|import-legacy-starter`,
+/// `configure`) to Python before validating on-disk config safety in the native binary.
+/// Help invocations (`-h`/`--help`) and explicit `LOPE_FORCE_PYTHON=1` stay delegated.
+fn guard_mutator_delegation(args: &[OsString], reason: DelegateReason) -> Option<i32> {
+    if reason == DelegateReason::ForcedPython {
+        return None;
+    }
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        return None;
+    }
+    let first = args.first().and_then(|a| a.to_str()).unwrap_or("");
+    let second = args.get(1).and_then(|a| a.to_str()).unwrap_or("");
+    let is_import = first == "team" && second == "import-legacy-starter";
+    let is_mutator =
+        first == "configure" || (first == "team" && matches!(second, "enable" | "disable" | "remove" | "add"));
+    if !is_import && !is_mutator {
+        return None;
+    }
+    let path = config::default_path();
+    if is_import {
+        if !config::is_legacy_starter_file(&path) {
+            eprintln!("ERROR: config at {} is not a recognized legacy SleepBanana starter.", path.display());
+            return Some(1);
+        }
+        return None;
+    }
+    match config::load_state(&path) {
+        ConfigLoadState::Missing | ConfigLoadState::Valid(_) => None,
+        ConfigLoadState::Invalid(reason) => {
+            eprintln!("ERROR: refusing to modify {}: config is invalid ({reason}).", path.display());
+            if config::is_legacy_starter_file(&path) {
+                eprintln!(
+                    "       Detected legacy SleepBanana starter format. Migrate losslessly with: lope team import-legacy-starter"
+                );
+            }
+            Some(1)
+        }
+        ConfigLoadState::Unreadable(reason) => {
+            eprintln!("ERROR: refusing to modify {}: config is unreadable ({reason}).", path.display());
+            Some(1)
+        }
+    }
+}
 
 fn main() {
     // `lope` re-executes itself as the provider supervisor (argv0 trick on Unix,
@@ -42,7 +87,13 @@ fn main() {
                 delegate::exec_with_stdin(&args, &bytes)
             }
         },
-        Route::Delegate { args, .. } => delegate::exec(&args),
+        Route::Delegate { args, reason } => {
+            if let Some(code) = guard_mutator_delegation(&args, reason) {
+                code
+            } else {
+                delegate::exec(&args)
+            }
+        }
         Route::Exit { code, stderr } => {
             eprintln!("{stderr}");
             code

@@ -64,7 +64,7 @@ pub struct Prepared {
 
 /// `_ensure_config` + `_plan_external_request` (DIRECT only) + runtime start.
 pub fn prepare(m: &ArgMatches, mode: &str, prompt: &str) -> Result<Prepared, Native> {
-    let (cfg, pool) = scope::resolve(m).map_err(Native::Delegate)?;
+    let (cfg, pool) = scope::resolve(m)?;
     let json_mode = flag(m, "--json");
     let lim = Limits {
         max_chunks: lope_core::config::LopeCfg::int_field(&cfg.max_chunks),

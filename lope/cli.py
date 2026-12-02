@@ -18,12 +18,19 @@ from . import (
     defaults,
     discover,
     load as load_config,
-    save as save_config,
     default_path,
     run_selector,
     is_interactive,
 )
 from .validators import build_validator_pool
+
+
+EXIT_LOCK_TIMEOUT = 75
+EXIT_NO_VALIDATORS = 78
+
+
+def _env_bool_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _utf8_stats(text: str) -> Tuple[int, int]:
@@ -249,6 +256,14 @@ def main():
                                     help="Run validators in parallel")
         parallel_group.add_argument("--sequential", dest="parallel", action="store_false",
                                     help="Run all validators sequentially, then synthesize the ensemble vote")
+        p.add_argument(
+            "--no-discovery",
+            dest="no_discovery",
+            action="store_true",
+            default=False,
+            help="Fail with exit 78 instead of first-run discovery when no validators are configured "
+                 "(or set LOPE_NO_DISCOVERY=1)",
+        )
 
     def _add_synth_flags(p):
         # v0.7 synthesis pass: roll N answers into one executive summary via
@@ -446,11 +461,21 @@ def main():
     # to lope") into the right invocation. Four verbs: list / add / remove / test.
     team = sub.add_parser(
         "team",
-        help="Manage your validator team: list / add / remove / test teammates",
+        help="Manage your validator team: list / enable / disable / add / remove / test / health / import-legacy-starter",
     )
     team_sub = team.add_subparsers(dest="team_cmd")
 
-    team_sub.add_parser("list", help="Show current team members (default if no subcommand)")
+    t_list = team_sub.add_parser("list", help="Show current team members (default if no subcommand)")
+    t_list.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit versioned team/config status JSON without invoking any provider",
+    )
+
+    team_sub.add_parser(
+        "import-legacy-starter",
+        help="Losslessly convert the exact versionless legacy SleepBanana starter config to v1",
+    )
 
     t_enable = team_sub.add_parser(
         "enable",
@@ -1808,6 +1833,14 @@ def _cmd_jobs(args):
 
 
 def _cmd_configure():
+    from .config import (
+        ConfigLockError,
+        ConfigLockTimeoutError,
+        ConfigLockTimeoutValueError,
+        config_lock,
+        load_state,
+        save_unlocked,
+    )
     from .logo import mascot
     print()
     print(mascot("let's set up your validators"))
@@ -1818,7 +1851,21 @@ def _cmd_configure():
         sys.exit(1)
     cfg = run_selector(available)
     path = default_path()
-    save_config(cfg, path)
+    try:
+        with config_lock(path):
+            state = load_state(path, retries=0)
+            if state.state in ("invalid", "unreadable"):
+                _refuse_bad_config(path, state.state, state.reason or "unknown error")
+            save_unlocked(cfg, path)
+    except ConfigLockTimeoutError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(EXIT_LOCK_TIMEOUT)
+    except ConfigLockTimeoutValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
+    except ConfigLockError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
     print(f"\nConfig saved to {path}")
     print(f"  Validators: {', '.join(cfg.validators)}")
     print(f"  Primary: {cfg.primary}")
@@ -2031,16 +2078,43 @@ def _ensure_config(args=None):
 
     # If no validators are configured anywhere, fall back to the legacy
     # first-run UX: interactive picker if stdin is a TTY, auto-pick defaults
-    # otherwise. This path only fires when the user has literally never
-    # configured lope and has not passed any CLI flags or env vars.
+    # otherwise. When --no-discovery or LOPE_NO_DISCOVERY=1 is set, fail
+    # explicitly with EXIT_NO_VALIDATORS (78) instead of running discovery.
+    no_discovery = bool(getattr(args, "no_discovery", False)) or _env_bool_flag("LOPE_NO_DISCOVERY")
     if not cfg.validators:
-        available = discover()
+        if no_discovery:
+            print(
+                "ERROR: no validators configured (discovery disabled via --no-discovery / "
+                "LOPE_NO_DISCOVERY). Enable one with `lope team enable <name>` or add one "
+                "with `lope team add <name> ...`.",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_NO_VALIDATORS)
+        disabled_custom = {
+            p.get("name")
+            for p in (cfg.providers or [])
+            if isinstance(p, dict)
+            and isinstance(p.get("name"), str)
+            and p.get("name")
+            and p.get("name") not in cfg.validators
+        }
+        disabled_set = set(cfg.disabled) | disabled_custom
+        available = [c for c in discover() if c.name not in disabled_set]
         if not available:
             print("No AI CLIs detected. Install at least one of: claude, opencode, gemini, codex, aider")
             sys.exit(1)
-        if is_interactive() and not os.path.exists(default_path()):
+        if is_interactive() and not os.path.lexists(default_path()):
+            from .config import ConfigLockError, config_lock, load_state, save_unlocked
+
             cfg = run_selector(available)
-            save_config(cfg, default_path())
+            cfg_path = default_path()
+            try:
+                with config_lock(cfg_path):
+                    st = load_state(cfg_path, retries=0)
+                    if st.state == "missing":
+                        save_unlocked(cfg, cfg_path)
+            except ConfigLockError:
+                pass
         else:
             defs = defaults(available)
             cfg = LopeCfg(
@@ -2049,6 +2123,7 @@ def _ensure_config(args=None):
                 timeout=cfg.timeout,
                 parallel=cfg.parallel,
                 providers=cfg.providers,
+                disabled=cfg.disabled,
                 learned_adapters=cfg.learned_adapters,
                 run_timeout=cfg.run_timeout,
                 allow_unbounded_run=cfg.allow_unbounded_run,
@@ -4790,43 +4865,253 @@ def _cmd_pipe(args):
 
 # Hardcoded validator names that cannot be shadowed by custom providers.
 _HARDCODED_VALIDATOR_NAMES = frozenset({"claude", "opencode", "gemini", "codex", "aider"})
+_KNOWN_CLI_BINARIES = {
+    "aider": "aider",
+    "claude": "claude",
+    "codex": "codex",
+    "gemini": "gemini",
+    "opencode": "opencode",
+    "vibe": "vibe",
+    "ollama": "ollama",
+    "goose": "goose",
+    "interpreter": "interpreter",
+    "llama-cpp": "llama-cli",
+    "gh-copilot": "gh",
+    "amazon-q": "q",
+    "pi": "pi",
+    "qwen": "qwen",
+    "agy": "agy",
+}
+
+
+def _refuse_bad_config(cfg_path: str, state: str, reason: str, *, for_read: bool = False) -> None:
+    from .config import is_legacy_starter_file
+
+    verb = "config at" if for_read else "refusing to modify"
+    print(f"ERROR: {verb} {cfg_path}: config is {state} ({reason}).", file=sys.stderr)
+    if state == "invalid" and is_legacy_starter_file(cfg_path):
+        print(
+            "       Detected legacy SleepBanana starter format. "
+            "Migrate losslessly with: lope team import-legacy-starter",
+            file=sys.stderr,
+        )
+    sys.exit(1)
+
+
+def _load_cfg_for_mutation_locked(cfg_path: str):
+    """Load config under an already-held config_lock; refuse on invalid/unreadable."""
+    from .config import LopeCfg, load_state
+
+    res = load_state(cfg_path, retries=0)
+    if res.state == "missing":
+        return LopeCfg(validators=[], primary="", timeout=480, parallel=True, providers=[], disabled=[])
+    if res.state == "valid" and res.cfg is not None:
+        return res.cfg
+    _refuse_bad_config(cfg_path, res.state, res.reason or "unknown error")
+    raise AssertionError("unreachable")
+
+
+def _run_team_mutation(cfg_path: str, fn) -> None:
+    """Acquire cross-process lock from load through atomic rename."""
+    from .config import (
+        ConfigLockError,
+        ConfigLockTimeoutError,
+        ConfigLockTimeoutValueError,
+        config_lock,
+    )
+
+    try:
+        with config_lock(cfg_path):
+            cfg = _load_cfg_for_mutation_locked(cfg_path)
+            fn(cfg)
+    except ConfigLockTimeoutError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(EXIT_LOCK_TIMEOUT)
+    except ConfigLockTimeoutValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
+    except ConfigLockError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _is_canonical_id(raw: str) -> bool:
+    if not raw or raw != raw.strip():
+        return False
+    for ch in raw:
+        if ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch in ",;|":
+            return False
+    return True
+
+
+def _team_source_meta(name: str, cfg) -> Tuple[str, Optional[str]]:
+    if name in _HARDCODED_VALIDATOR_NAMES:
+        return "built-in", None
+    custom = next((p for p in reversed(cfg.providers) if p.get("name") == name), None)
+    if custom is not None:
+        ptype = custom.get("type")
+        return "custom", (str(ptype) if ptype is not None else None)
+    if name in _KNOWN_CLI_BINARIES:
+        return "auto", None
+    return "unknown", None
+
+
+def _team_member_path_available(name: str, cfg) -> Optional[bool]:
+    import shutil
+
+    if name in _HARDCODED_VALIDATOR_NAMES:
+        binary = _KNOWN_CLI_BINARIES.get(name)
+        return bool(binary and shutil.which(binary))
+    custom = next((p for p in reversed(cfg.providers) if p.get("name") == name), None)
+    if custom is not None:
+        if custom.get("type") == "subprocess":
+            cmd = custom.get("command")
+            if isinstance(cmd, list) and cmd and isinstance(cmd[0], str) and cmd[0]:
+                return bool(shutil.which(cmd[0]))
+            return False
+        return None
+    binary = _KNOWN_CLI_BINARIES.get(name)
+    if binary is not None:
+        return bool(shutil.which(binary))
+    return None
 
 
 def _cmd_team(args):
-    """Dispatch for `lope team {list,add,remove,test}`."""
-    from .config import LopeCfg
+    """Dispatch for `lope team {list,enable,disable,add,remove,test,health,import-legacy-starter}`."""
+    from .config import LopeCfg, load_state
 
     sub_cmd = getattr(args, "team_cmd", None) or "list"
     cfg_path = default_path()
-    cfg = load_config(cfg_path)
-    if cfg is None:
-        cfg = LopeCfg(validators=[], primary="", timeout=480, parallel=True, providers=[])
 
     if sub_cmd == "list":
-        _team_list(cfg)
+        _team_list(args, cfg_path)
     elif sub_cmd == "enable":
-        _team_enable(args, cfg, cfg_path)
+        _run_team_mutation(cfg_path, lambda cfg: _team_enable(args, cfg, cfg_path))
     elif sub_cmd == "disable":
-        _team_disable(args, cfg, cfg_path)
+        _run_team_mutation(cfg_path, lambda cfg: _team_disable(args, cfg, cfg_path))
     elif sub_cmd == "add":
-        _team_add(args, cfg, cfg_path)
+        _run_team_mutation(cfg_path, lambda cfg: _team_add(args, cfg, cfg_path))
     elif sub_cmd == "remove":
-        _team_remove(args, cfg, cfg_path)
+        _run_team_mutation(cfg_path, lambda cfg: _team_remove(args, cfg, cfg_path))
+    elif sub_cmd == "import-legacy-starter":
+        _team_import_legacy_starter(cfg_path)
     elif sub_cmd == "test":
+        res = load_state(cfg_path)
+        if res.state in ("invalid", "unreadable"):
+            _refuse_bad_config(cfg_path, res.state, res.reason or "unknown error", for_read=True)
+        cfg = res.cfg or LopeCfg(validators=[], primary="", timeout=480, parallel=True, providers=[])
         pool = build_validator_pool(cfg)
         _ensure_runtime(args, cfg, pool)
         _team_test(args, cfg, pool)
     elif sub_cmd == "health":
+        res = load_state(cfg_path)
+        if res.state in ("invalid", "unreadable"):
+            _refuse_bad_config(cfg_path, res.state, res.reason or "unknown error", for_read=True)
+        cfg = res.cfg or LopeCfg(validators=[], primary="", timeout=480, parallel=True, providers=[])
         pool = build_validator_pool(cfg)
         _ensure_runtime(args, cfg, pool)
         _team_health(args, cfg, pool)
     else:
-        _team_list(cfg)
+        _team_list(args, cfg_path)
 
 
-def _team_list(cfg):
-    """Render the current team: active validators (with source tag) + disabled providers."""
+def _team_list_json(cfg_path: str) -> None:
+    from .config import LopeCfg, is_legacy_starter_file, load_state
+    from .output import print_json
+
+    res = load_state(cfg_path)
+    state = res.state
+    reason = res.reason
+    legacy = state == "invalid" and is_legacy_starter_file(cfg_path)
+
+    if state in ("invalid", "unreadable"):
+        print_json({
+            "schema": 1,
+            "configState": state,
+            "configReason": reason,
+            "legacyStarter": legacy,
+            "primary": None,
+            "active": [],
+            "disabled": [],
+            "available": [],
+        })
+        return
+
+    cfg = res.cfg or LopeCfg(validators=[], primary="", timeout=480, parallel=True, providers=[], disabled=[])
+    active_names = list(cfg.validators)
+    active_set = set(active_names)
+    active_rows = []
+    for name in active_names:
+        src, ptype = _team_source_meta(name, cfg)
+        active_rows.append({
+            "id": name,
+            "source": src,
+            "providerType": ptype,
+            "primary": name == cfg.primary,
+            "pathAvailable": _team_member_path_available(name, cfg),
+        })
+
+    disabled_rows = []
+    seen_disabled = set()
+    for name in cfg.disabled:
+        if name in active_set or name in seen_disabled:
+            continue
+        seen_disabled.add(name)
+        src, ptype = _team_source_meta(name, cfg)
+        disabled_rows.append({
+            "id": name,
+            "source": src,
+            "providerType": ptype,
+            "pathAvailable": _team_member_path_available(name, cfg),
+        })
+    for entry in cfg.providers:
+        name = entry.get("name")
+        if not isinstance(name, str) or name in active_set or name in seen_disabled:
+            continue
+        seen_disabled.add(name)
+        src, ptype = _team_source_meta(name, cfg)
+        disabled_rows.append({
+            "id": name,
+            "source": src,
+            "providerType": ptype,
+            "pathAvailable": _team_member_path_available(name, cfg),
+        })
+
+    available_rows = []
+    for name in sorted(_HARDCODED_VALIDATOR_NAMES):
+        if name not in active_set and name not in seen_disabled and _builtin_available(name):
+            available_rows.append({
+                "id": name,
+                "source": "built-in",
+                "providerType": None,
+                "pathAvailable": True,
+            })
+
+    print_json({
+        "schema": 1,
+        "configState": state,
+        "configReason": None,
+        "legacyStarter": False,
+        "primary": cfg.primary if cfg.primary else None,
+        "active": active_rows,
+        "disabled": disabled_rows,
+        "available": available_rows,
+    })
+
+
+def _team_list(args, cfg_path: str):
+    """Render the current team: active validators (with source tag) + disabled + available."""
+    from .config import LopeCfg, load_state
     from .logo import box
+
+    if getattr(args, "json", False):
+        _team_list_json(cfg_path)
+        return
+
+    res = load_state(cfg_path)
+    if res.state in ("invalid", "unreadable"):
+        _refuse_bad_config(cfg_path, res.state, res.reason or "unknown error", for_read=True)
+    cfg = res.cfg or LopeCfg(validators=[], primary="", timeout=480, parallel=True, providers=[], disabled=[])
 
     print()
     print(box())
@@ -4848,9 +5133,21 @@ def _team_list(cfg):
         for entry in custom_disabled:
             print(f"  {entry.get('name', '?'):<22} ({entry.get('type', '?')})")
 
+    custom_names = {p.get("name") for p in cfg.providers}
+    disabled_builtins = [
+        name for name in cfg.disabled
+        if name not in cfg.validators and name not in custom_names
+    ]
+    if disabled_builtins:
+        print(f"\nDisabled built-ins ({len(disabled_builtins)}):")
+        for name in disabled_builtins:
+            source = _team_classify_source(name, cfg)
+            print(f"  {name:<22} {source}")
+
+    disabled_set = set(cfg.disabled)
     available_builtins = [
         name for name in sorted(_HARDCODED_VALIDATOR_NAMES)
-        if name not in cfg.validators and _builtin_available(name)
+        if name not in cfg.validators and name not in disabled_set and _builtin_available(name)
     ]
     if available_builtins:
         print(f"\nAvailable built-ins ({len(available_builtins)}):")
@@ -4866,11 +5163,79 @@ def _team_list(cfg):
     print()
 
 
+def _team_import_legacy_starter(cfg_path: str) -> None:
+    """Losslessly convert the exact versionless legacy SleepBanana starter to v1."""
+    from .config import (
+        ConfigLockError,
+        ConfigLockTimeoutError,
+        ConfigLockTimeoutValueError,
+        config_lock,
+        parse_legacy_starter,
+        read_raw_json,
+        save_unlocked,
+    )
+
+    try:
+        with config_lock(cfg_path):
+            status, raw, reason = read_raw_json(cfg_path, retries=0, strict_json=True)
+            if status == "missing":
+                print(f"ERROR: no config file found at {cfg_path} to import.", file=sys.stderr)
+                sys.exit(1)
+            if status == "unreadable":
+                print(
+                    f"ERROR: config at {cfg_path} is unreadable ({reason or 'unknown error'}).",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            if status == "invalid":
+                print(
+                    f"ERROR: config at {cfg_path} is not a recognized legacy SleepBanana starter "
+                    f"({reason or 'invalid JSON'}).",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            if isinstance(raw, dict) and "version" in raw:
+                print(
+                    f"ERROR: config at {cfg_path} already has a 'version' field "
+                    "(not a legacy SleepBanana starter).",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            cfg, err = parse_legacy_starter(raw)
+            if err is not None or cfg is None:
+                print(
+                    f"ERROR: config at {cfg_path} is not a recognized legacy SleepBanana starter "
+                    f"({err or 'invalid shape'}).",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            save_unlocked(cfg, cfg_path)
+    except ConfigLockTimeoutError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(EXIT_LOCK_TIMEOUT)
+    except ConfigLockTimeoutValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
+    except ConfigLockError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    print("[OK] imported legacy SleepBanana starter to v1 config.")
+    if cfg.validators:
+        print(f"     Active validators ({len(cfg.validators)}): {', '.join(cfg.validators)}")
+    else:
+        print("     Active validators (0): (none)")
+    if cfg.primary:
+        print(f"     Primary: {cfg.primary}")
+    print(f"     Parallel: {'true' if cfg.parallel else 'false'}")
+    print(f"     Timeout: {cfg.timeout}s")
+
+
 def _team_classify_source(name: str, cfg) -> str:
     """Return a human-readable source tag for a validator name."""
     if name in _HARDCODED_VALIDATOR_NAMES:
         return "(built-in)"
-    custom = next((p for p in cfg.providers if p.get("name") == name), None)
+    custom = next((p for p in reversed(cfg.providers) if p.get("name") == name), None)
     if custom is not None:
         return f"(custom {custom.get('type', '?')})"
     try:
@@ -4914,13 +5279,22 @@ def _team_known_name(name: str, cfg) -> bool:
 
 def _team_enable(args, cfg, cfg_path):
     """Enable built-in/known validators by name without redefining providers."""
-    from .config import save
+    from .config import save_unlocked
+
+    if not args.names:
+        print("ERROR: no teammate names supplied", file=sys.stderr)
+        sys.exit(2)
 
     changed = []
     for raw in args.names:
-        name = raw.strip()
-        if not name:
-            continue
+        if not _is_canonical_id(raw):
+            print(
+                f"ERROR: invalid teammate name {raw!r}: must not be empty or contain "
+                "whitespace, control characters, or separators.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        name = raw
         if not _team_known_name(name, cfg):
             print(
                 f"ERROR: cannot enable unknown teammate {name!r}.\n"
@@ -4932,6 +5306,8 @@ def _team_enable(args, cfg, cfg_path):
         if name not in cfg.validators:
             cfg.validators.append(name)
             changed.append(name)
+        if name in cfg.disabled:
+            cfg.disabled = [d for d in cfg.disabled if d != name]
 
     if not cfg.validators:
         print("ERROR: no teammate names supplied", file=sys.stderr)
@@ -4939,6 +5315,13 @@ def _team_enable(args, cfg, cfg_path):
 
     primary = getattr(args, "primary", None)
     if primary:
+        if not _is_canonical_id(primary):
+            print(
+                f"ERROR: invalid --primary {primary!r}: must not be empty or contain "
+                "whitespace, control characters, or separators.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
         if primary not in cfg.validators:
             print(
                 f"ERROR: --primary {primary!r} must be one of the enabled validators.",
@@ -4949,7 +5332,7 @@ def _team_enable(args, cfg, cfg_path):
     elif not cfg.primary or cfg.primary not in cfg.validators:
         cfg.primary = cfg.validators[0]
 
-    save(cfg, cfg_path)
+    save_unlocked(cfg, cfg_path)
     if changed:
         print(f"[OK] enabled {', '.join(changed)}.")
     else:
@@ -4960,13 +5343,21 @@ def _team_enable(args, cfg, cfg_path):
 
 
 def _team_disable(args, cfg, cfg_path):
-    """Disable active validators while keeping any custom provider config."""
-    from .config import save
+    """Disable active validators while keeping any custom provider config and tombstones."""
+    from .config import save_unlocked
 
-    requested = [n.strip() for n in args.names if n.strip()]
-    if not requested:
+    if not args.names:
         print("ERROR: no teammate names supplied", file=sys.stderr)
         sys.exit(2)
+    for raw in args.names:
+        if not _is_canonical_id(raw):
+            print(
+                f"ERROR: invalid teammate name {raw!r}: must not be empty or contain "
+                "whitespace, control characters, or separators.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+    requested = list(args.names)
 
     missing = [n for n in requested if n not in cfg.validators]
     if missing:
@@ -4977,11 +5368,15 @@ def _team_disable(args, cfg, cfg_path):
         )
         sys.exit(1)
 
+    custom_names = {p.get("name") for p in cfg.providers}
     cfg.validators = [v for v in cfg.validators if v not in set(requested)]
+    for name in requested:
+        if (name not in custom_names or name in _KNOWN_CLI_BINARIES) and name not in cfg.disabled:
+            cfg.disabled.append(name)
     if cfg.primary in requested:
         cfg.primary = cfg.validators[0] if cfg.validators else ""
 
-    save(cfg, cfg_path)
+    save_unlocked(cfg, cfg_path)
     print(f"[OK] disabled {', '.join(requested)}.")
     if cfg.validators:
         print(f"     Active validators ({len(cfg.validators)}): {', '.join(cfg.validators)}")
@@ -4993,13 +5388,17 @@ def _team_disable(args, cfg, cfg_path):
 
 def _team_add(args, cfg, cfg_path):
     """Build a provider dict from CLI flags, validate, upsert, save."""
-    from .config import save
+    from .config import save_unlocked
     from .generic_validators import _validate_provider_config, ConfigError
 
-    name = args.name.strip()
-    if not name:
+    raw_name = args.name
+    if not raw_name.strip():
         print("ERROR: name cannot be empty", file=sys.stderr)
         sys.exit(2)
+    if not _is_canonical_id(raw_name):
+        print("ERROR: name must not contain whitespace, control characters, or separators", file=sys.stderr)
+        sys.exit(2)
+    name = raw_name
     if name in _HARDCODED_VALIDATOR_NAMES:
         if _builtin_available(name):
             extra = f"Enable it with: lope team enable {name}"
@@ -5010,9 +5409,6 @@ def _team_add(args, cfg, cfg_path):
             f"{extra}. For one-off use: lope ask \"...\" --validators {name}",
             file=sys.stderr,
         )
-        sys.exit(2)
-    if any(ch in name for ch in " \t\n,;|"):
-        print("ERROR: name must not contain whitespace or separators", file=sys.stderr)
         sys.exit(2)
 
     existing = next((p for p in cfg.providers if p.get("name") == name), None)
@@ -5074,9 +5470,13 @@ def _team_add(args, cfg, cfg_path):
     if not args.disabled:
         if name not in cfg.validators:
             cfg.validators.append(name)
+        if name in cfg.disabled:
+            cfg.disabled = [d for d in cfg.disabled if d != name]
         # If this is the first validator ever, promote to primary automatically.
         if not cfg.primary and cfg.validators:
             cfg.primary = name
+    elif name in _KNOWN_CLI_BINARIES and name not in cfg.disabled:
+        cfg.disabled.append(name)
 
     if args.primary:
         if args.disabled:
@@ -5088,7 +5488,7 @@ def _team_add(args, cfg, cfg_path):
             sys.exit(2)
         cfg.primary = name
 
-    save(cfg, cfg_path)
+    save_unlocked(cfg, cfg_path)
 
     status = (
         "added to team" if not args.disabled
@@ -5225,13 +5625,21 @@ def _team_build_http_entry(name: str, args):
 
 
 def _team_remove(args, cfg, cfg_path):
-    """Drop a teammate from providers + validators. Unset primary if it pointed there."""
-    from .config import save
+    """Drop a teammate from providers + validators + disabled. Unset primary if it pointed there."""
+    from .config import save_unlocked
 
-    name = args.name.strip()
-    if not name:
+    raw_name = args.name
+    if not raw_name:
         print("ERROR: name required", file=sys.stderr)
         sys.exit(2)
+    if not _is_canonical_id(raw_name):
+        print(
+            f"ERROR: invalid teammate name {raw_name!r}: must not be empty or contain "
+            "whitespace, control characters, or separators.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    name = raw_name
 
     providers_before = len(cfg.providers)
     cfg.providers = [p for p in cfg.providers if p.get("name") != name]
@@ -5241,11 +5649,15 @@ def _team_remove(args, cfg, cfg_path):
     if was_validator:
         cfg.validators = [v for v in cfg.validators if v != name]
 
+    was_disabled = name in cfg.disabled
+    if was_disabled:
+        cfg.disabled = [d for d in cfg.disabled if d != name]
+
     was_primary = cfg.primary == name
     if was_primary:
         cfg.primary = cfg.validators[0] if cfg.validators else ""
 
-    if not removed_provider and not was_validator:
+    if not removed_provider and not was_validator and not was_disabled:
         print(
             f"ERROR: no teammate named {name!r} found in providers or validators.\n"
             f"       Run `lope team list` to see who's on the team.",
@@ -5253,13 +5665,15 @@ def _team_remove(args, cfg, cfg_path):
         )
         sys.exit(1)
 
-    save(cfg, cfg_path)
+    save_unlocked(cfg, cfg_path)
 
     bits = []
     if removed_provider:
         bits.append("custom provider config")
     if was_validator:
         bits.append("active validators")
+    if was_disabled:
+        bits.append("disabled list")
     if was_primary:
         bits.append("primary role")
     print(f"[OK] removed {name} from {', '.join(bits)}.")

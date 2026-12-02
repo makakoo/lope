@@ -71,8 +71,7 @@ pub fn run(m: &ArgMatches) -> Native {
 
     let (cfg, pool) = match scope::resolve(m) {
         Ok(v) => v,
-        Err(reason) => {
-            let n = Native::Delegate(reason);
+        Err(n) => {
             return if scenario_arg == "-" { n.with_stdin(stdin_buf) } else { n };
         }
     };

@@ -1,12 +1,15 @@
 //! `_ensure_config` + `_ensure_runtime` + `_command_runtime_scope` for
 //! native fan-out verbs.
 
+use super::{discover, Native};
 use clap::ArgMatches;
-use lope_core::config::{self, CliOverrides, LopeCfg};
+use lope_core::config::{self, CliOverrides, ConfigLoadState, ConfigLock, LopeCfg};
 use lope_providers::budget::{Context, RunBudget};
 use lope_providers::pool::{self, Pool};
 use lope_providers::progress::{format_runtime_summary, Progress};
 use lope_state::registry::RunRegistry;
+use serde_json::Value;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 pub fn flag(m: &ArgMatches, id: &str) -> bool {
@@ -51,20 +54,68 @@ pub fn overrides(m: &ArgMatches) -> CliOverrides {
     o
 }
 
-/// Resolve config + pool; None means "delegate" (first-run UX, unsupported
-/// providers, ...), with the reason.
-pub fn resolve(m: &ArgMatches) -> Result<(LopeCfg, Pool), String> {
+/// Whether first-run validator discovery is disabled via `--no-discovery` or `LOPE_NO_DISCOVERY=1`.
+pub fn no_discovery(m: &ArgMatches) -> bool {
+    flag(m, "--no-discovery") || lope_core::env::flag("LOPE_NO_DISCOVERY")
+}
+
+/// Resolve config + pool; `Err(Native::Exit(_))` terminates immediately (e.g.
+/// empty effective team under `--no-discovery` / `LOPE_NO_DISCOVERY=1` or when
+/// no non-disabled CLIs are detected), while `Err(Native::Delegate(_))` hands
+/// back to Python for unsupported providers.
+pub fn resolve(m: &ArgMatches) -> Result<(LopeCfg, Pool), Native> {
     if flag(m, "--respect-provider-timeout") {
         std::env::set_var("LOPE_RESPECT_PROVIDER_TIMEOUT", "1");
     }
     let cwd = std::env::current_dir().unwrap_or_default();
-    let cfg = config::load_layered(&cwd, &|k| std::env::var(k).ok(), &overrides(m));
+    let mut cfg = config::load_layered(&cwd, &|k| std::env::var(k).ok(), &overrides(m));
     if cfg.validators.is_empty() {
-        return Err("no validators configured (first-run flow)".into());
+        if no_discovery(m) {
+            eprintln!(
+                "ERROR: no validators configured (discovery disabled via --no-discovery / LOPE_NO_DISCOVERY). Enable one with `lope team enable <name>` or add one with `lope team add <name> ...`."
+            );
+            return Err(Native::Exit(lope_core::exit::NO_VALIDATORS));
+        }
+        let mut disabled_set: HashSet<String> = cfg.disabled.iter().cloned().collect();
+        for p in &cfg.providers {
+            if let Some(name) = p.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                disabled_set.insert(name.to_string());
+            }
+        }
+        // Keep non-interactive, tombstone-free first-run delegation for router
+        // parity (`router_cli::fr5_delegation_execs_python_with_normalised_argv`).
+        // Handle interactive first-run (guarded save-only-if-missing) and any
+        // config carrying disabled tombstones or disabled custom providers
+        // natively so an older Python fallback cannot erase concurrent edits
+        // or re-invoke disabled providers.
+        if disabled_set.is_empty() && !discover::is_interactive() {
+            return Err(Native::Delegate("no validators configured (first-run flow)".into()));
+        }
+        let available: Vec<_> = discover::discover().into_iter().filter(|c| !disabled_set.contains(c.name)).collect();
+        if available.is_empty() {
+            println!("No AI CLIs detected. Install at least one of: claude, opencode, gemini, codex, aider");
+            return Err(Native::Exit(1));
+        }
+        let cfg_path = config::default_path();
+        let path_missing =
+            matches!(std::fs::symlink_metadata(&cfg_path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        if discover::is_interactive() && path_missing {
+            let selected = discover::run_selector(&available);
+            if let Ok(_lock) = ConfigLock::acquire_configured(&cfg_path) {
+                if matches!(config::load_state_locked(&cfg_path), ConfigLoadState::Missing) {
+                    let _ = config::save_unlocked(&selected, &cfg_path);
+                }
+            }
+            cfg = selected;
+        } else {
+            let defs = discover::defaults(&available);
+            cfg.validators = defs.iter().map(|c| Value::String(c.name.to_string())).collect();
+            cfg.primary = defs.first().map(|c| c.name.to_string()).unwrap_or_default();
+        }
     }
     let pool = pool::build(&cfg);
     if !pool.unsupported.is_empty() {
-        return Err(pool.unsupported.join("; "));
+        return Err(Native::Delegate(pool.unsupported.join("; ")));
     }
     Ok((cfg, pool))
 }
@@ -125,7 +176,7 @@ pub fn start(mode: &str, cfg: &LopeCfg, machine_output: bool) -> Result<Scope, S
 pub fn finish(s: Scope, code: i32) -> i32 {
     let failed = code != 0;
     let mut code = code;
-    if failed && !matches!(code, 2 | 3 | 75 | 124) {
+    if failed && !matches!(code, 2 | 3 | 75 | 78 | 124) {
         let b = &s.ctx.budget;
         let reason = b.snapshot()["reason"].as_str().unwrap_or("").to_string();
         if (b.deadline.is_some() && b.remaining(false) <= 0.0) || reason.starts_with("run_budget_exhausted") {

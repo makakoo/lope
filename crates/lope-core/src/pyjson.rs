@@ -226,6 +226,13 @@ pub fn loads(text: &str) -> Result<Value, PyJsonError> {
     loads_py(text)
 }
 
+/// Strict RFC-8259-style JSON loader: rejects duplicate object keys (at any
+/// nesting level), bare `NaN`/`Infinity`/`-Infinity` constants, and numbers
+/// that overflow `f64`.
+pub fn loads_strict(text: &str) -> Result<Value, PyJsonError> {
+    loads_with_options(text, true, true)
+}
+
 /// Convenience: an empty JSON object.
 pub fn object() -> Map<String, Value> {
     Map::new()
@@ -316,8 +323,12 @@ impl std::error::Error for PyJsonError {}
 /// (`Modules/_json.c`, CPython 3.9). NaN/±Infinity literals and floats that
 /// overflow decode to `null` (serde_json cannot hold them).
 pub fn loads_py(text: &str) -> Result<Value, PyJsonError> {
+    loads_with_options(text, false, false)
+}
+
+fn loads_with_options(text: &str, reject_duplicate_keys: bool, reject_non_finite: bool) -> Result<Value, PyJsonError> {
     let chars: Vec<char> = text.chars().collect();
-    let mut p = PyParser { s: &chars };
+    let mut p = PyParser { s: &chars, reject_duplicate_keys, reject_non_finite };
     let start = p.ws(0);
     let (v, end) = match p.scan_once(start) {
         Ok(x) => x,
@@ -338,6 +349,8 @@ enum Fail {
 
 struct PyParser<'a> {
     s: &'a [char],
+    reject_duplicate_keys: bool,
+    reject_non_finite: bool,
 }
 
 impl PyParser<'_> {
@@ -374,9 +387,27 @@ impl PyParser<'_> {
             'n' if self.starts(i, "null") => Ok((Value::Null, i + 4)),
             't' if self.starts(i, "true") => Ok((Value::Bool(true), i + 4)),
             'f' if self.starts(i, "false") => Ok((Value::Bool(false), i + 5)),
-            'N' if self.starts(i, "NaN") => Ok((Value::Null, i + 3)),
-            'I' if self.starts(i, "Infinity") => Ok((Value::Null, i + 8)),
-            '-' if self.starts(i, "-Infinity") => Ok((Value::Null, i + 9)),
+            'N' if self.starts(i, "NaN") => {
+                if self.reject_non_finite {
+                    Err(Fail::Err(self.err("Non-finite JSON constant NaN", i)))
+                } else {
+                    Ok((Value::Null, i + 3))
+                }
+            }
+            'I' if self.starts(i, "Infinity") => {
+                if self.reject_non_finite {
+                    Err(Fail::Err(self.err("Non-finite JSON constant Infinity", i)))
+                } else {
+                    Ok((Value::Null, i + 8))
+                }
+            }
+            '-' if self.starts(i, "-Infinity") => {
+                if self.reject_non_finite {
+                    Err(Fail::Err(self.err("Non-finite JSON constant -Infinity", i)))
+                } else {
+                    Ok((Value::Null, i + 9))
+                }
+            }
             _ => self.number(i),
         }
     }
@@ -426,13 +457,25 @@ impl PyParser<'_> {
         }
         let text: String = s[start..i].iter().collect();
         let v = if is_float {
-            text.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number).unwrap_or(Value::Null)
+            match text.parse::<f64>().ok().and_then(serde_json::Number::from_f64) {
+                Some(num) => Value::Number(num),
+                None if self.reject_non_finite => {
+                    return Err(Fail::Err(self.err("Non-finite JSON number", start)));
+                }
+                None => Value::Null,
+            }
         } else if let Ok(x) = text.parse::<i64>() {
             Value::from(x)
         } else if let Ok(x) = text.parse::<u64>() {
             Value::from(x)
         } else {
-            text.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number).unwrap_or(Value::Null)
+            match text.parse::<f64>().ok().and_then(serde_json::Number::from_f64) {
+                Some(num) => Value::Number(num),
+                None if self.reject_non_finite => {
+                    return Err(Fail::Err(self.err("Non-finite JSON number", start)));
+                }
+                None => Value::Null,
+            }
         };
         Ok((v, i))
     }
@@ -531,6 +574,7 @@ impl PyParser<'_> {
             if i >= self.s.len() || self.s[i] != '"' {
                 return Err(Fail::Err(self.err("Expecting property name enclosed in double quotes", i)));
             }
+            let key_start = i;
             let (key, after) = self.string(i + 1).map_err(Fail::Err)?;
             i = self.ws(after);
             if i >= self.s.len() || self.s[i] != ':' {
@@ -538,6 +582,9 @@ impl PyParser<'_> {
             }
             i = self.ws(i + 1);
             let (v, after) = self.scan_once(i)?;
+            if self.reject_duplicate_keys && m.contains_key(&key) {
+                return Err(Fail::Err(self.err("Duplicate object key", key_start)));
+            }
             m.insert(key, v);
             i = self.ws(after);
             if i < self.s.len() && self.s[i] == '}' {

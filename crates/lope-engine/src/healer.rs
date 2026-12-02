@@ -1,7 +1,9 @@
 //! SelfHealer — lope's adapter resilience primitive (`healer.py`, Sprint S7).
 
 use crate::journal::append_event;
-use lope_core::config::{default_path, load, save, LearnedAdapter, LopeCfg};
+use lope_core::config::{
+    default_path, load_state_locked, save_unlocked, ConfigLoadState, ConfigLock, LearnedAdapter, LopeCfg,
+};
 use lope_providers::budget::Context;
 use lope_providers::generic::Validator;
 use lope_providers::invocation::invoke_generate;
@@ -33,19 +35,11 @@ impl SelfHealer {
         Self::default()
     }
 
-    pub fn should_attempt(
-        &self,
-        cli_name: &str,
-        reviewer_available: bool,
-        remaining_seconds: Option<f64>,
-    ) -> bool {
+    pub fn should_attempt(&self, cli_name: &str, reviewer_available: bool, remaining_seconds: Option<f64>) -> bool {
         if cli_name.is_empty() {
             return false;
         }
-        let env = std::env::var("LOPE_SELF_HEAL")
-            .unwrap_or_default()
-            .trim()
-            .to_lowercase();
+        let env = std::env::var("LOPE_SELF_HEAL").unwrap_or_default().trim().to_lowercase();
         if !matches!(env.as_str(), "1" | "true" | "yes" | "on") {
             return false;
         }
@@ -90,45 +84,27 @@ impl SelfHealer {
         );
 
         let Some(help_text) = capture_help(cli_binary) else {
-            let _ = append_event(
-                "heal_failure",
-                vec![
-                    ("cli", json!(cli_name)),
-                    ("reason", json!("help_capture_failed")),
-                ],
-            );
+            let _ =
+                append_event("heal_failure", vec![("cli", json!(cli_name)), ("reason", json!("help_capture_failed"))]);
             return None;
         };
 
         let prompt = build_heal_prompt(cli_name, old_argv, stderr, &help_text);
-        let response = match invoke_generate(
-            reviewer,
-            &prompt,
-            REVIEW_TIMEOUT_SECONDS,
-            ctx,
-            Some("self_heal_reviewer"),
-        ) {
+        let response = match invoke_generate(reviewer, &prompt, REVIEW_TIMEOUT_SECONDS, ctx, Some("self_heal_reviewer"))
+        {
             Ok(r) => r,
             Err(_) => {
                 let _ = append_event(
                     "heal_failure",
-                    vec![
-                        ("cli", json!(cli_name)),
-                        ("reason", json!("reviewer_no_proposal")),
-                    ],
+                    vec![("cli", json!(cli_name)), ("reason", json!("reviewer_no_proposal"))],
                 );
                 return None;
             }
         };
 
         let Some(mut proposal) = parse_heal_response(&response) else {
-            let _ = append_event(
-                "heal_failure",
-                vec![
-                    ("cli", json!(cli_name)),
-                    ("reason", json!("reviewer_no_proposal")),
-                ],
-            );
+            let _ =
+                append_event("heal_failure", vec![("cli", json!(cli_name)), ("reason", json!("reviewer_no_proposal"))]);
             return None;
         };
 
@@ -140,10 +116,7 @@ impl SelfHealer {
                     ("cli", json!(cli_name)),
                     ("reason", json!("smoke_test_failed")),
                     ("proposed_argv", json!(proposal.argv_template)),
-                    (
-                        "smoke_output_head",
-                        json!(smoke_output.chars().take(300).collect::<String>()),
-                    ),
+                    ("smoke_output_head", json!(smoke_output.chars().take(300).collect::<String>())),
                 ],
             );
             return None;
@@ -168,18 +141,11 @@ impl SelfHealer {
 }
 
 fn now_epoch() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
 fn capture_help(cli_binary: &str) -> Option<String> {
-    let out = Command::new(cli_binary)
-        .arg("--help")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let out = Command::new(cli_binary).arg("--help").stdin(Stdio::null()).output().ok()?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if !stdout.is_empty() {
@@ -192,11 +158,7 @@ fn capture_help(cli_binary: &str) -> Option<String> {
 }
 
 fn smoke_test(cli_binary: &str, proposal: &LearnedAdapter) -> (bool, String) {
-    let argv: Vec<String> = proposal
-        .argv_template
-        .iter()
-        .map(|t| fill_template(t, SMOKE_PROMPT, cli_binary))
-        .collect();
+    let argv: Vec<String> = proposal.argv_template.iter().map(|t| fill_template(t, SMOKE_PROMPT, cli_binary)).collect();
     if argv.is_empty() {
         return (false, "empty argv_template".to_string());
     }
@@ -229,10 +191,7 @@ fn smoke_test(cli_binary: &str, proposal: &LearnedAdapter) -> (bool, String) {
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let head: String = stderr.chars().take(300).collect();
-        return (
-            false,
-            format!("smoke-test exit {:?}: {head}", out.status.code()),
-        );
+        return (false, format!("smoke-test exit {:?}: {head}", out.status.code()));
     }
     let mut output = String::from_utf8_lossy(&out.stdout).to_string();
     if let Some(parser) = proposal.stdout_parser.as_str() {
@@ -245,18 +204,20 @@ fn smoke_test(cli_binary: &str, proposal: &LearnedAdapter) -> (bool, String) {
 
 fn persist_adapter(cli_name: &str, adapter: LearnedAdapter) {
     let path = default_path();
-    let mut cfg = load(&path).unwrap_or_else(LopeCfg::defaults);
+    let Ok(_lock) = ConfigLock::acquire_configured(&path) else {
+        return;
+    };
+    let mut cfg = match load_state_locked(&path) {
+        ConfigLoadState::Missing => LopeCfg::defaults(),
+        ConfigLoadState::Valid(c) => *c,
+        ConfigLoadState::Invalid(_) | ConfigLoadState::Unreadable(_) => return,
+    };
     cfg.learned_adapters.retain(|(n, _)| n != cli_name);
     cfg.learned_adapters.push((cli_name.to_string(), adapter));
-    let _ = save(&cfg, &path);
+    let _ = save_unlocked(&cfg, &path);
 }
 
-pub fn build_heal_prompt(
-    cli_name: &str,
-    old_argv: &[String],
-    stderr: &str,
-    help_text: &str,
-) -> String {
+pub fn build_heal_prompt(cli_name: &str, old_argv: &[String], stderr: &str, help_text: &str) -> String {
     let stderr_head: String = stderr.chars().take(1500).collect();
     let help_head: String = help_text.chars().take(4000).collect();
     format!(
@@ -293,10 +254,8 @@ pub fn parse_heal_response(response: &str) -> Option<LearnedAdapter> {
     static GREEDY_RE: OnceLock<Regex> = OnceLock::new();
     let greedy_re = GREEDY_RE.get_or_init(|| Regex::new(r"(?s)\{.*\}").unwrap());
 
-    let mut candidates: Vec<&str> = fence_re
-        .captures_iter(response)
-        .filter_map(|c| c.get(1).map(|m| m.as_str()))
-        .collect();
+    let mut candidates: Vec<&str> =
+        fence_re.captures_iter(response).filter_map(|c| c.get(1).map(|m| m.as_str())).collect();
     if candidates.is_empty() {
         if let Some(m) = greedy_re.find(response) {
             candidates.push(m.as_str());
@@ -304,8 +263,7 @@ pub fn parse_heal_response(response: &str) -> Option<LearnedAdapter> {
     }
 
     for candidate in candidates {
-        let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(candidate)
-        else {
+        let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(candidate) else {
             continue;
         };
         let Some(serde_json::Value::Array(arr)) = map.get("argv_template") else {
@@ -326,29 +284,18 @@ pub fn parse_heal_response(response: &str) -> Option<LearnedAdapter> {
         }
         return Some(LearnedAdapter {
             argv_template: argv,
-            stdin_mode: map
-                .get("stdin_mode")
-                .cloned()
-                .unwrap_or_else(|| json!("none")),
-            stdout_parser: map
-                .get("stdout_parser")
-                .cloned()
-                .unwrap_or_else(|| json!("plaintext")),
+            stdin_mode: map.get("stdin_mode").cloned().unwrap_or_else(|| json!("none")),
+            stdout_parser: map.get("stdout_parser").cloned().unwrap_or_else(|| json!("plaintext")),
             timestamp: 0.0,
             source_cli: json!(""),
-            confidence: map
-                .get("confidence")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0),
+            confidence: map.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.0),
         });
     }
     None
 }
 
 pub fn fill_template(template: &str, prompt: &str, cli_binary: &str) -> String {
-    template
-        .replace("{prompt}", prompt)
-        .replace("{binary}", cli_binary)
+    template.replace("{prompt}", prompt).replace("{binary}", cli_binary)
 }
 
 pub fn extract_json_path(raw: &str, path: &str) -> Option<String> {
@@ -372,10 +319,7 @@ pub fn is_adapter_expired(adapter: &LearnedAdapter, now: Option<f64>) -> bool {
     (now - adapter.timestamp) > LEARNED_ADAPTER_TTL_SECONDS
 }
 
-pub fn build_healed_validator(
-    cli_name: &str,
-    adapter: &LearnedAdapter,
-) -> Option<Arc<dyn Validator>> {
+pub fn build_healed_validator(cli_name: &str, adapter: &LearnedAdapter) -> Option<Arc<dyn Validator>> {
     let stdin = adapter.stdin_mode.as_str() == Some("pipe");
     lope_providers::generic::Subprocess::from_config(&json!({
         "name": cli_name,
@@ -398,26 +342,14 @@ pub fn try_self_heal_for_validator(
     if !is_flag_error(err_msg) {
         return None;
     }
-    let reviewer = candidates
-        .iter()
-        .find(|v| v.name() != target.name() && v.available())?;
+    let reviewer = candidates.iter().find(|v| v.name() != target.name() && v.available())?;
     let remaining = ctx.and_then(|c| c.budget.deadline.map(|_| c.budget.remaining(false)));
     if !healer.should_attempt(target.name(), true, remaining) {
         return None;
     }
     let old_argv = target.command_template();
-    let cli_binary = old_argv
-        .first()
-        .map(String::as_str)
-        .unwrap_or_else(|| target.name());
-    let adapter = healer.attempt(
-        target.name(),
-        cli_binary,
-        &old_argv,
-        err_msg,
-        reviewer.as_ref(),
-        ctx,
-    )?;
+    let cli_binary = old_argv.first().map(String::as_str).unwrap_or_else(|| target.name());
+    let adapter = healer.attempt(target.name(), cli_binary, &old_argv, err_msg, reviewer.as_ref(), ctx)?;
     build_healed_validator(target.name(), &adapter)
 }
 
@@ -435,10 +367,7 @@ mod tests {
         let resp = "Here you go:\n```json\n{\"argv_template\":[\"mycli\",\"-p\",\"{prompt}\"],\"stdin_mode\":\"none\",\"stdout_parser\":\"json:result.text\",\"confidence\":0.9}\n```";
         let a = parse_heal_response(resp).expect("parsed");
         assert_eq!(a.argv_template, vec!["mycli", "-p", "{prompt}"]);
-        assert_eq!(
-            extract_json_path(r#"{"result":{"text":"OK"}}"#, "result.text"),
-            Some("OK".to_string())
-        );
+        assert_eq!(extract_json_path(r#"{"result":{"text":"OK"}}"#, "result.text"), Some("OK".to_string()));
     }
 
     struct MockReviewer {
@@ -453,12 +382,7 @@ mod tests {
         fn available(&self) -> bool {
             true
         }
-        fn generate(
-            &self,
-            _prompt: &str,
-            _timeout: f64,
-            _ctx: Option<&Context>,
-        ) -> Result<String, ProviderError> {
+        fn generate(&self, _prompt: &str, _timeout: f64, _ctx: Option<&Context>) -> Result<String, ProviderError> {
             Ok(self.reply.clone())
         }
         fn transport(&self) -> &'static str {
@@ -525,35 +449,19 @@ exit 1
                 "argv"
             }
             fn command_template(&self) -> Vec<String> {
-                vec![
-                    self.bin.to_string_lossy().to_string(),
-                    "--bad-flag".to_string(),
-                    "{prompt}".to_string(),
-                ]
+                vec![self.bin.to_string_lossy().to_string(), "--bad-flag".to_string(), "{prompt}".to_string()]
             }
-            fn generate(
-                &self,
-                prompt: &str,
-                _timeout: f64,
-                _ctx: Option<&Context>,
-            ) -> Result<String, ProviderError> {
+            fn generate(&self, prompt: &str, _timeout: f64, _ctx: Option<&Context>) -> Result<String, ProviderError> {
                 let out = std::process::Command::new(&self.bin)
                     .args(["--bad-flag", prompt])
                     .output()
                     .map_err(|e| ProviderError::Runtime(e.to_string()))?;
-                Err(ProviderError::Runtime(
-                    String::from_utf8_lossy(&out.stderr).to_string(),
-                ))
+                Err(ProviderError::Runtime(String::from_utf8_lossy(&out.stderr).to_string()))
             }
         }
 
-        let broken = MockBroken {
-            name: "broken".into(),
-            bin: bin.clone(),
-        };
-        let err = broken
-            .generate("hello", 10.0, None)
-            .expect_err("old flag should fail");
+        let broken = MockBroken { name: "broken".into(), bin: bin.clone() };
+        let err = broken.generate("hello", 10.0, None).expect_err("old flag should fail");
         let err_msg = err.to_string();
         assert!(is_flag_error(&err_msg), "expected flag error, got: {err_msg}");
 
@@ -570,29 +478,16 @@ exit 1
 
         assert_eq!(
             healed.command_template(),
-            vec![
-                bin.to_string_lossy().to_string(),
-                "--ask".to_string(),
-                "{prompt}".to_string(),
-            ]
+            vec![bin.to_string_lossy().to_string(), "--ask".to_string(), "{prompt}".to_string(),]
         );
-        let verify_out = std::process::Command::new(&bin)
-            .args(["--ask", "verify"])
-            .output()
-            .unwrap();
+        let verify_out = std::process::Command::new(&bin).args(["--ask", "verify"]).output().unwrap();
         assert!(verify_out.status.success());
         assert!(String::from_utf8_lossy(&verify_out.stdout).contains("status: PASS"));
 
-        let saved_cfg = load(&lope_home.join("config.json")).expect("saved config");
-        assert!(
-            saved_cfg.learned("broken").is_some(),
-            "learned_adapters should contain 'broken'"
-        );
+        let saved_cfg = lope_core::config::load(&lope_home.join("config.json")).expect("saved config");
+        assert!(saved_cfg.learned("broken").is_some(), "learned_adapters should contain 'broken'");
         let events = crate::journal::read_recent(10);
-        assert!(
-            events.iter().any(|e| e["event"] == "heal_success"),
-            "journal should record heal_success: {events:?}"
-        );
+        assert!(events.iter().any(|e| e["event"] == "heal_success"), "journal should record heal_success: {events:?}");
 
         match prev_home {
             Some(v) => std::env::set_var("LOPE_HOME", v),

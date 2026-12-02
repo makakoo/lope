@@ -123,13 +123,29 @@ fn validate_manifest_value(value: &Value, path: &str) -> R<()> {
     }
 }
 
-/// Python `repr(str)` for simple strings (used inside error messages).
+/// Python `repr(str)` for strings (used inside error messages).
 pub fn py_repr_str(s: &str) -> String {
-    if s.contains('\'') && !s.contains('"') {
-        format!("\"{s}\"")
-    } else {
-        format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+    let use_double = s.contains('\'') && !s.contains('"');
+    let quote = if use_double { '"' } else { '\'' };
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push(quote);
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\'' if !use_double => out.push_str("\\'"),
+            '"' if use_double => out.push_str("\\\""),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c => out.push(c),
+        }
     }
+    out.push(quote);
+    out
 }
 
 fn valid_run_id(run_id: &str) -> bool {

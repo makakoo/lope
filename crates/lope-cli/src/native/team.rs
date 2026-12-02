@@ -1,9 +1,9 @@
-//! `lope team [list|enable|disable|remove|add|test|health]` (`cli.py:_cmd_team`
-//! and helpers).
+//! `lope team [list|enable|disable|remove|add|test|health|import-legacy-starter]`
+//! (`cli.py:_cmd_team` and helpers).
 
 use super::{discover, fanout, scope, Native, Out};
 use clap::ArgMatches;
-use lope_core::config::{self, LopeCfg};
+use lope_core::config::{self, ConfigLoadState, ConfigLock, ConfigLockError, LopeCfg};
 use lope_core::output::{json_text, ljust_str};
 use lope_core::pyjson;
 use lope_providers::curl::{parse_curl_command, shlex_split_strict};
@@ -12,11 +12,18 @@ use lope_providers::invocation::invoke_generate;
 use lope_providers::pool;
 use lope_providers::request_plan::{plan_direct, Limits};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 const BUILTINS: [&str; 5] = ["aider", "claude", "codex", "gemini", "opencode"];
 const AUTO: [&str; 10] =
     ["vibe", "ollama", "goose", "interpreter", "llama-cpp", "gh-copilot", "amazon-q", "pi", "qwen", "agy"];
+
+fn default_team_cfg() -> LopeCfg {
+    let mut c = LopeCfg::defaults();
+    c.timeout = Value::from(480);
+    c
+}
 
 fn names(cfg: &LopeCfg) -> Vec<String> {
     cfg.validators.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
@@ -26,11 +33,25 @@ fn pname(p: &Value) -> Option<&str> {
     p.get("name").and_then(Value::as_str)
 }
 
+fn is_custom_provider(name: &str, cfg: &LopeCfg) -> bool {
+    cfg.providers.iter().any(|p| pname(p) == Some(name))
+}
+
+fn is_discoverable(name: &str) -> bool {
+    BUILTINS.contains(&name) || AUTO.contains(&name)
+}
+
+fn is_canonical_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw == raw.trim()
+        && !raw.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, ',' | ';' | '|'))
+}
+
 fn source(name: &str, cfg: &LopeCfg) -> String {
     if BUILTINS.contains(&name) {
         return "(built-in)".into();
     }
-    if let Some(p) = cfg.providers.iter().find(|p| pname(p) == Some(name)) {
+    if let Some(p) = cfg.providers.iter().rfind(|p| pname(p) == Some(name)) {
         return format!("(custom {})", p.get("type").map(config::py_str).unwrap_or_else(|| "?".into()));
     }
     if AUTO.contains(&name) {
@@ -39,8 +60,47 @@ fn source(name: &str, cfg: &LopeCfg) -> String {
     "(?)".into()
 }
 
+fn source_meta(name: &str, cfg: &LopeCfg) -> (&'static str, Option<String>) {
+    if BUILTINS.contains(&name) {
+        return ("built-in", None);
+    }
+    if let Some(p) = cfg.providers.iter().rfind(|p| pname(p) == Some(name)) {
+        let ptype = p.get("type").map(config::py_str);
+        return ("custom", ptype);
+    }
+    if AUTO.contains(&name) {
+        return ("auto", None);
+    }
+    ("unknown", None)
+}
+
+fn member_path_available(name: &str, cfg: &LopeCfg) -> Option<bool> {
+    if BUILTINS.contains(&name) {
+        if let Some(cli) = discover::KNOWN_CLIS.iter().find(|c| c.name == name) {
+            return Some(lope_core::paths::which(cli.binary).is_some());
+        }
+    }
+    if let Some(p) = cfg.providers.iter().rfind(|p| pname(p) == Some(name)) {
+        if p.get("type").and_then(Value::as_str) == Some("subprocess") {
+            if let Some(cmd0) =
+                p.get("command").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str)
+            {
+                if !cmd0.is_empty() {
+                    return Some(lope_core::paths::which(cmd0).is_some());
+                }
+            }
+            return Some(false);
+        }
+        return None;
+    }
+    if let Some(cli) = discover::KNOWN_CLIS.iter().find(|c| c.name == name) {
+        return Some(lope_core::paths::which(cli.binary).is_some());
+    }
+    None
+}
+
 fn known(name: &str, cfg: &LopeCfg) -> bool {
-    BUILTINS.contains(&name) || cfg.providers.iter().any(|p| pname(p) == Some(name)) || AUTO.contains(&name)
+    BUILTINS.contains(&name) || is_custom_provider(name, cfg) || AUTO.contains(&name)
 }
 
 fn repr(s: &str) -> String {
@@ -55,19 +115,46 @@ fn active_lines(cfg: &LopeCfg, out: &mut Out) {
     }
 }
 
+fn refuse_bad_config(path: &Path, state: &str, reason: &str, for_read: bool) -> Native {
+    let verb = if for_read { "config at" } else { "refusing to modify" };
+    eprintln!("ERROR: {verb} {}: config is {state} ({reason}).", path.display());
+    if state == "invalid" && config::is_legacy_starter_file(path) {
+        eprintln!(
+            "       Detected legacy SleepBanana starter format. Migrate losslessly with: lope team import-legacy-starter"
+        );
+    }
+    Native::Exit(1)
+}
+
+fn acquire_lock(path: &Path) -> Result<ConfigLock, Native> {
+    ConfigLock::acquire_configured(path).map_err(|e| {
+        eprintln!("ERROR: {e}");
+        match e {
+            ConfigLockError::Timeout { .. } => Native::Exit(lope_core::exit::RUN_LOCK_HELD),
+            ConfigLockError::InvalidTimeout { .. } => Native::Exit(lope_core::exit::USAGE),
+            ConfigLockError::Io { .. } => Native::Exit(1),
+        }
+    })
+}
+
+fn load_for_mutation_locked(path: &Path) -> Result<LopeCfg, Native> {
+    match config::load_state_locked(path) {
+        ConfigLoadState::Missing => Ok(default_team_cfg()),
+        ConfigLoadState::Valid(cfg) => Ok(*cfg),
+        ConfigLoadState::Invalid(reason) => Err(refuse_bad_config(path, "invalid", &reason, false)),
+        ConfigLoadState::Unreadable(reason) => Err(refuse_bad_config(path, "unreadable", &reason, false)),
+    }
+}
+
+fn save_locked(cfg: &LopeCfg, path: &Path) -> Result<(), Native> {
+    config::save_unlocked(cfg, path).map_err(|e| {
+        eprintln!("ERROR: failed to save config {}: {e}", path.display());
+        Native::Exit(1)
+    })
+}
+
 pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
     let path = config::default_path();
-    let loaded = config::load(&path);
-    if let Some(c) = &loaded {
-        if c.validators.iter().any(|v| !v.is_string()) || c.providers.iter().any(|p| !p.is_object()) {
-            return Native::Delegate("unusual config shape".into());
-        }
-    }
-    let mut cfg = loaded.unwrap_or_else(|| {
-        let mut c = LopeCfg::defaults();
-        c.timeout = Value::from(480);
-        c
-    });
     let args: Vec<String> = m
         .try_get_many::<std::ffi::OsString>("names")
         .ok()
@@ -78,21 +165,33 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
         })
         .unwrap_or_default();
     let sub_name = sub.unwrap_or("list");
-    if !matches!(sub_name, "add" | "test" | "health")
-        && args.iter().any(|a| a.chars().any(|c| c.is_control() || c == '\\' || c == '\'' || c == '"'))
-    {
-        return Native::Delegate("name needs Python repr".into());
-    }
     let mut out = Out::new();
-    let save = |cfg: &LopeCfg| config::save(cfg, &path).map_err(|e| e.to_string());
     match sub_name {
         "enable" => {
+            let _lock = match acquire_lock(&path) {
+                Ok(l) => l,
+                Err(n) => return n,
+            };
+            let mut cfg = match load_for_mutation_locked(&path) {
+                Ok(c) => c,
+                Err(n) => return n,
+            };
+            if args.is_empty() {
+                drop(out);
+                eprintln!("ERROR: no teammate names supplied");
+                return Native::Exit(2);
+            }
             let mut changed = vec![];
             for raw in &args {
-                let name = raw.trim();
-                if name.is_empty() {
-                    continue;
+                if !is_canonical_id(raw) {
+                    drop(out);
+                    eprintln!(
+                        "ERROR: invalid teammate name {}: must not be empty or contain whitespace, control characters, or separators.",
+                        repr(raw)
+                    );
+                    return Native::Exit(2);
                 }
+                let name = raw.as_str();
                 if !known(name, &cfg) {
                     drop(out);
                     eprintln!(
@@ -106,6 +205,7 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                     cfg.validators.push(Value::from(name));
                     changed.push(name.to_string());
                 }
+                cfg.disabled.retain(|d| d != name);
             }
             if cfg.validators.is_empty() {
                 drop(out);
@@ -120,6 +220,14 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                 .filter(|s| !s.is_empty());
             let n = names(&cfg);
             if let Some(p) = primary {
+                if !is_canonical_id(&p) {
+                    drop(out);
+                    eprintln!(
+                        "ERROR: invalid --primary {}: must not be empty or contain whitespace, control characters, or separators.",
+                        repr(&p)
+                    );
+                    return Native::Exit(2);
+                }
                 if !n.contains(&p) {
                     drop(out);
                     eprintln!("ERROR: --primary {} must be one of the enabled validators.", repr(&p));
@@ -129,8 +237,8 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
             } else if cfg.primary.is_empty() || !n.contains(&cfg.primary) {
                 cfg.primary = n[0].clone();
             }
-            if let Err(e) = save(&cfg) {
-                return Native::Delegate(format!("save failed: {e}"));
+            if let Err(n) = save_locked(&cfg, &path) {
+                return n;
             }
             if changed.is_empty() {
                 out.line("[OK] already enabled.");
@@ -141,12 +249,30 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
             Native::Exit(0)
         }
         "disable" => {
-            let requested: Vec<String> = args.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
-            if requested.is_empty() {
+            let _lock = match acquire_lock(&path) {
+                Ok(l) => l,
+                Err(n) => return n,
+            };
+            let mut cfg = match load_for_mutation_locked(&path) {
+                Ok(c) => c,
+                Err(n) => return n,
+            };
+            if args.is_empty() {
                 drop(out);
                 eprintln!("ERROR: no teammate names supplied");
                 return Native::Exit(2);
             }
+            for raw in &args {
+                if !is_canonical_id(raw) {
+                    drop(out);
+                    eprintln!(
+                        "ERROR: invalid teammate name {}: must not be empty or contain whitespace, control characters, or separators.",
+                        repr(raw)
+                    );
+                    return Native::Exit(2);
+                }
+            }
+            let requested: Vec<String> = args.clone();
             let active = names(&cfg);
             let missing: Vec<&String> = requested.iter().filter(|n| !active.contains(n)).collect();
             if !missing.is_empty() {
@@ -159,11 +285,16 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                 return Native::Exit(1);
             }
             cfg.validators.retain(|v| !requested.iter().any(|r| v.as_str() == Some(r)));
+            for name in &requested {
+                if (!is_custom_provider(name, &cfg) || is_discoverable(name)) && !cfg.disabled.contains(name) {
+                    cfg.disabled.push(name.clone());
+                }
+            }
             if requested.contains(&cfg.primary) {
                 cfg.primary = names(&cfg).first().cloned().unwrap_or_default();
             }
-            if let Err(e) = save(&cfg) {
-                return Native::Delegate(format!("save failed: {e}"));
+            if let Err(n) = save_locked(&cfg, &path) {
+                return n;
             }
             out.line(format!("[OK] disabled {}.", requested.join(", ")));
             if cfg.validators.is_empty() {
@@ -176,12 +307,33 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
             Native::Exit(0)
         }
         "remove" => {
-            let name = args.first().map(|s| s.trim().to_string()).unwrap_or_default();
-            if name.is_empty() {
+            let _lock = match acquire_lock(&path) {
+                Ok(l) => l,
+                Err(n) => return n,
+            };
+            let mut cfg = match load_for_mutation_locked(&path) {
+                Ok(c) => c,
+                Err(n) => return n,
+            };
+            let Some(raw) = args.first() else {
+                drop(out);
+                eprintln!("ERROR: name required");
+                return Native::Exit(2);
+            };
+            if raw.is_empty() {
                 drop(out);
                 eprintln!("ERROR: name required");
                 return Native::Exit(2);
             }
+            if !is_canonical_id(raw) {
+                drop(out);
+                eprintln!(
+                    "ERROR: invalid teammate name {}: must not be empty or contain whitespace, control characters, or separators.",
+                    repr(raw)
+                );
+                return Native::Exit(2);
+            }
+            let name = raw.clone();
             let before = cfg.providers.len();
             cfg.providers.retain(|p| pname(p) != Some(&name));
             let removed_provider = cfg.providers.len() < before;
@@ -189,11 +341,14 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
             if was_validator {
                 cfg.validators.retain(|v| v.as_str() != Some(&name));
             }
+            let disabled_before = cfg.disabled.len();
+            cfg.disabled.retain(|d| d != &name);
+            let was_disabled = cfg.disabled.len() < disabled_before;
             let was_primary = cfg.primary == name;
             if was_primary {
                 cfg.primary = names(&cfg).first().cloned().unwrap_or_default();
             }
-            if !removed_provider && !was_validator {
+            if !removed_provider && !was_validator && !was_disabled {
                 drop(out);
                 eprintln!(
                     "ERROR: no teammate named {} found in providers or validators.\n       Run `lope team list` to see who's on the team.",
@@ -201,8 +356,8 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                 );
                 return Native::Exit(1);
             }
-            if let Err(e) = save(&cfg) {
-                return Native::Delegate(format!("save failed: {e}"));
+            if let Err(n) = save_locked(&cfg, &path) {
+                return n;
             }
             let mut bits = vec![];
             if removed_provider {
@@ -210,6 +365,9 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
             }
             if was_validator {
                 bits.push("active validators");
+            }
+            if was_disabled {
+                bits.push("disabled list");
             }
             if was_primary {
                 bits.push("primary role");
@@ -222,65 +380,264 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
             }
             Native::Exit(0)
         }
-        "add" => team_add(m, &mut cfg, &path, &mut out),
-        "test" => team_test(m, &cfg, &mut out),
-        "health" => team_health(m, &cfg, &mut out),
-        _ => {
-            out.blank();
-            out.line(lope_core::logo::boxed(""));
-            out.line("\nLope — Your Validator Team");
-            out.line("-".repeat(40));
-            let active = names(&cfg);
-            if active.is_empty() {
-                out.line("\n  (no active validators yet — add one with `lope team add <name> ...`)");
-            } else {
-                out.line(format!("\nActive ({}):", active.len()));
-                for n in &active {
-                    let marker = if *n == cfg.primary { " ★ primary" } else { "" };
-                    out.line(format!("  {} {}{marker}", ljust_str(n, 22), source(n, &cfg)));
-                }
-            }
-            let disabled: Vec<&Value> =
-                cfg.providers.iter().filter(|p| !active.iter().any(|a| Some(a.as_str()) == pname(p))).collect();
-            if !disabled.is_empty() {
-                out.line(format!("\nDisabled providers ({}):", disabled.len()));
-                for e in disabled {
-                    let nm = e.get("name").map(config::py_str).unwrap_or_else(|| "?".into());
-                    let ty = e.get("type").map(config::py_str).unwrap_or_else(|| "?".into());
-                    out.line(format!("  {} ({ty})", ljust_str(&nm, 22)));
-                }
-            }
-            let avail: Vec<&str> = BUILTINS
-                .iter()
-                .copied()
-                .filter(|b| !active.iter().any(|a| a == b) && lope_core::paths::which(b).is_some())
-                .collect();
-            let _ = discover::KNOWN_CLIS.len();
-            if !avail.is_empty() {
-                out.line(format!("\nAvailable built-ins ({}):", avail.len()));
-                for b in avail {
-                    out.line(format!("  {} enable: lope team enable {b}", ljust_str(b, 22)));
-                }
-            }
-            out.blank();
-            out.line("Add a teammate:");
-            out.line("  lope team add <name> --cmd \"binary --flag {prompt}\"");
-            out.line("  lope team add <name> --url URL --model MODEL --key-env OPENAI_API_KEY");
-            out.line("Enable a built-in:");
-            out.line("  lope team enable codex opencode");
-            out.blank();
-            Native::Exit(0)
+        "add" => {
+            let _lock = match acquire_lock(&path) {
+                Ok(l) => l,
+                Err(n) => return n,
+            };
+            let mut cfg = match load_for_mutation_locked(&path) {
+                Ok(c) => c,
+                Err(n) => return n,
+            };
+            team_add(m, &mut cfg, &path, &mut out)
+        }
+        "import-legacy-starter" => team_import_legacy_starter(&path, &mut out),
+        "test" => match config::load_state(&path) {
+            ConfigLoadState::Missing => team_test(m, &default_team_cfg(), &mut out),
+            ConfigLoadState::Valid(cfg) => team_test(m, &cfg, &mut out),
+            ConfigLoadState::Invalid(reason) => refuse_bad_config(&path, "invalid", &reason, true),
+            ConfigLoadState::Unreadable(reason) => refuse_bad_config(&path, "unreadable", &reason, true),
+        },
+        "health" => match config::load_state(&path) {
+            ConfigLoadState::Missing => team_health(m, &default_team_cfg(), &mut out),
+            ConfigLoadState::Valid(cfg) => team_health(m, &cfg, &mut out),
+            ConfigLoadState::Invalid(reason) => refuse_bad_config(&path, "invalid", &reason, true),
+            ConfigLoadState::Unreadable(reason) => refuse_bad_config(&path, "unreadable", &reason, true),
+        },
+        _ => team_list(m, &path, &mut out),
+    }
+}
+
+fn team_list_json(path: &Path, out: &mut Out) -> Native {
+    let state = config::load_state(path);
+    let kind = state.kind();
+    let reason = state.reason().map(str::to_string);
+    let legacy = matches!(state, ConfigLoadState::Invalid(_)) && config::is_legacy_starter_file(path);
+
+    let cfg = match state {
+        ConfigLoadState::Missing => default_team_cfg(),
+        ConfigLoadState::Valid(c) => *c,
+        ConfigLoadState::Invalid(_) | ConfigLoadState::Unreadable(_) => {
+            let payload = json!({
+                "schema": 1,
+                "configState": kind,
+                "configReason": reason,
+                "legacyStarter": legacy,
+                "primary": Value::Null,
+                "active": [],
+                "disabled": [],
+                "available": [],
+            });
+            out.line(json_text(&payload));
+            return Native::Exit(0);
+        }
+    };
+
+    let active_names = names(&cfg);
+    let active_set: HashSet<&str> = active_names.iter().map(String::as_str).collect();
+    let active_rows: Vec<Value> = active_names
+        .iter()
+        .map(|name| {
+            let (src, ptype) = source_meta(name, &cfg);
+            json!({
+                "id": name,
+                "source": src,
+                "providerType": ptype,
+                "primary": *name == cfg.primary,
+                "pathAvailable": member_path_available(name, &cfg),
+            })
+        })
+        .collect();
+
+    let mut disabled_rows: Vec<Value> = Vec::new();
+    let mut seen_disabled: HashSet<String> = HashSet::new();
+    for name in &cfg.disabled {
+        if active_set.contains(name.as_str()) || !seen_disabled.insert(name.clone()) {
+            continue;
+        }
+        let (src, ptype) = source_meta(name, &cfg);
+        disabled_rows.push(json!({
+            "id": name,
+            "source": src,
+            "providerType": ptype,
+            "pathAvailable": member_path_available(name, &cfg),
+        }));
+    }
+    for entry in &cfg.providers {
+        let Some(name) = pname(entry) else { continue };
+        if active_set.contains(name) || !seen_disabled.insert(name.to_string()) {
+            continue;
+        }
+        let (src, ptype) = source_meta(name, &cfg);
+        disabled_rows.push(json!({
+            "id": name,
+            "source": src,
+            "providerType": ptype,
+            "pathAvailable": member_path_available(name, &cfg),
+        }));
+    }
+
+    let available_rows: Vec<Value> = BUILTINS
+        .iter()
+        .copied()
+        .filter(|b| !active_set.contains(b) && !seen_disabled.contains(*b) && lope_core::paths::which(b).is_some())
+        .map(|b| {
+            json!({
+                "id": b,
+                "source": "built-in",
+                "providerType": Value::Null,
+                "pathAvailable": true,
+            })
+        })
+        .collect();
+
+    let primary_val = if cfg.primary.is_empty() { Value::Null } else { Value::String(cfg.primary.clone()) };
+    let payload = json!({
+        "schema": 1,
+        "configState": kind,
+        "configReason": Value::Null,
+        "legacyStarter": false,
+        "primary": primary_val,
+        "active": active_rows,
+        "disabled": disabled_rows,
+        "available": available_rows,
+    });
+    out.line(json_text(&payload));
+    Native::Exit(0)
+}
+
+fn team_list(m: &ArgMatches, path: &Path, out: &mut Out) -> Native {
+    if scope::flag(m, "--json") {
+        return team_list_json(path, out);
+    }
+    let cfg = match config::load_state(path) {
+        ConfigLoadState::Missing => default_team_cfg(),
+        ConfigLoadState::Valid(c) => *c,
+        ConfigLoadState::Invalid(reason) => return refuse_bad_config(path, "invalid", &reason, true),
+        ConfigLoadState::Unreadable(reason) => return refuse_bad_config(path, "unreadable", &reason, true),
+    };
+
+    out.blank();
+    out.line(lope_core::logo::boxed(""));
+    out.line("\nLope — Your Validator Team");
+    out.line("-".repeat(40));
+    let active = names(&cfg);
+    if active.is_empty() {
+        out.line("\n  (no active validators yet — add one with `lope team add <name> ...`)");
+    } else {
+        out.line(format!("\nActive ({}):", active.len()));
+        for n in &active {
+            let marker = if *n == cfg.primary { " ★ primary" } else { "" };
+            out.line(format!("  {} {}{marker}", ljust_str(n, 22), source(n, &cfg)));
         }
     }
+    let disabled_providers: Vec<&Value> =
+        cfg.providers.iter().filter(|p| !active.iter().any(|a| Some(a.as_str()) == pname(p))).collect();
+    if !disabled_providers.is_empty() {
+        out.line(format!("\nDisabled providers ({}):", disabled_providers.len()));
+        for e in disabled_providers {
+            let nm = e.get("name").map(config::py_str).unwrap_or_else(|| "?".into());
+            let ty = e.get("type").map(config::py_str).unwrap_or_else(|| "?".into());
+            out.line(format!("  {} ({ty})", ljust_str(&nm, 22)));
+        }
+    }
+    let disabled_builtins: Vec<&String> =
+        cfg.disabled.iter().filter(|d| !active.iter().any(|a| a == *d) && !is_custom_provider(d, &cfg)).collect();
+    if !disabled_builtins.is_empty() {
+        out.line(format!("\nDisabled built-ins ({}):", disabled_builtins.len()));
+        for d in disabled_builtins {
+            out.line(format!("  {} {}", ljust_str(d, 22), source(d, &cfg)));
+        }
+    }
+    let avail: Vec<&str> = BUILTINS
+        .iter()
+        .copied()
+        .filter(|b| {
+            !active.iter().any(|a| a == b)
+                && !cfg.disabled.iter().any(|d| d == b)
+                && lope_core::paths::which(b).is_some()
+        })
+        .collect();
+    if !avail.is_empty() {
+        out.line(format!("\nAvailable built-ins ({}):", avail.len()));
+        for b in avail {
+            out.line(format!("  {} enable: lope team enable {b}", ljust_str(b, 22)));
+        }
+    }
+    out.blank();
+    out.line("Add a teammate:");
+    out.line("  lope team add <name> --cmd \"binary --flag {prompt}\"");
+    out.line("  lope team add <name> --url URL --model MODEL --key-env OPENAI_API_KEY");
+    out.line("Enable a built-in:");
+    out.line("  lope team enable codex opencode");
+    out.blank();
+    Native::Exit(0)
+}
+
+fn team_import_legacy_starter(path: &Path, out: &mut Out) -> Native {
+    let _lock = match acquire_lock(path) {
+        Ok(l) => l,
+        Err(n) => return n,
+    };
+    let raw = match config::read_raw_json(path, 0) {
+        Ok(None) => {
+            eprintln!("ERROR: no config file found at {} to import.", path.display());
+            return Native::Exit(1);
+        }
+        Err(ConfigLoadState::Unreadable(reason)) => {
+            eprintln!("ERROR: config at {} is unreadable ({reason}).", path.display());
+            return Native::Exit(1);
+        }
+        Err(ConfigLoadState::Invalid(reason)) => {
+            eprintln!("ERROR: config at {} is not a recognized legacy SleepBanana starter ({reason}).", path.display());
+            return Native::Exit(1);
+        }
+        Err(_) => unreachable!(),
+        Ok(Some(v)) => v,
+    };
+    if raw.as_object().is_some_and(|o| o.contains_key("version")) {
+        eprintln!(
+            "ERROR: config at {} already has a 'version' field (not a legacy SleepBanana starter).",
+            path.display()
+        );
+        return Native::Exit(1);
+    }
+    let cfg = match config::parse_legacy_starter(&raw) {
+        Ok(c) => c,
+        Err(reason) => {
+            eprintln!("ERROR: config at {} is not a recognized legacy SleepBanana starter ({reason}).", path.display());
+            return Native::Exit(1);
+        }
+    };
+    if let Err(n) = save_locked(&cfg, path) {
+        return n;
+    }
+    out.line("[OK] imported legacy SleepBanana starter to v1 config.");
+    let active = names(&cfg);
+    if active.is_empty() {
+        out.line("     Active validators (0): (none)");
+    } else {
+        out.line(format!("     Active validators ({}): {}", active.len(), active.join(", ")));
+    }
+    if !cfg.primary.is_empty() {
+        out.line(format!("     Primary: {}", cfg.primary));
+    }
+    out.line(format!("     Parallel: {}", if cfg.parallel { "true" } else { "false" }));
+    out.line(format!("     Timeout: {}s", config::py_str(&cfg.timeout)));
+    Native::Exit(0)
 }
 
 fn team_add(m: &ArgMatches, cfg: &mut LopeCfg, path: &std::path::Path, out: &mut Out) -> Native {
     let raw_name = scope::os_str(m, "name").unwrap_or_default();
-    let name = raw_name.trim().to_string();
-    if name.is_empty() {
+    if raw_name.trim().is_empty() {
         eprintln!("ERROR: name cannot be empty");
         return Native::Exit(2);
     }
+    if !is_canonical_id(&raw_name) {
+        eprintln!("ERROR: name must not contain whitespace, control characters, or separators");
+        return Native::Exit(2);
+    }
+    let name = raw_name;
     if BUILTINS.contains(&name.as_str()) {
         let extra = if lope_core::paths::which(&name).is_some() {
             format!("Enable it with: lope team enable {name}")
@@ -291,10 +648,6 @@ fn team_add(m: &ArgMatches, cfg: &mut LopeCfg, path: &std::path::Path, out: &mut
             "ERROR: {} is a built-in validator, not a custom provider name. {extra}. For one-off use: lope ask \"...\" --validators {name}",
             repr(&name)
         );
-        return Native::Exit(2);
-    }
-    if name.chars().any(|ch| matches!(ch, ' ' | '\t' | '\n' | ',' | ';' | '|')) {
-        eprintln!("ERROR: name must not contain whitespace or separators");
         return Native::Exit(2);
     }
 
@@ -468,9 +821,12 @@ fn team_add(m: &ArgMatches, cfg: &mut LopeCfg, path: &std::path::Path, out: &mut
         if !names(cfg).contains(&name) {
             cfg.validators.push(Value::String(name.clone()));
         }
+        cfg.disabled.retain(|d| d != &name);
         if cfg.primary.is_empty() && !cfg.validators.is_empty() {
             cfg.primary = name.clone();
         }
+    } else if is_discoverable(&name) && !cfg.disabled.contains(&name) {
+        cfg.disabled.push(name.clone());
     }
 
     if primary {
@@ -481,8 +837,8 @@ fn team_add(m: &ArgMatches, cfg: &mut LopeCfg, path: &std::path::Path, out: &mut
         cfg.primary = name.clone();
     }
 
-    if let Err(e) = config::save(cfg, path) {
-        return Native::Delegate(format!("save failed: {e}"));
+    if let Err(n) = save_locked(cfg, path) {
+        return n;
     }
 
     let status = if !disabled {
