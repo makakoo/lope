@@ -70,7 +70,7 @@ These flags layer on top of the existing modes. They are **opt-in** — commands
 | `--brain-budget N` | same as above | Approximate token budget for brain context (default 1200). |
 | `--brain-log` | same as above | Append a `[[Lope]]` / `[[Makakoo OS]]` bullet to today's Brain journal. |
 | `--version` / `-V` | top-level `lope` | Normalized to `lope version` — prints `lope 2.0.3 (compat 0.17.3)`. |
-| `--no-discovery` | `ask`, `pipe`, `vote`, `compare`, `review`, `deliberate`, `negotiate`, `execute`, `implement`, `audit`, `flow run` | Exit `78` (`EX_CONFIG`) with a clear error instead of running first-run discovery when the effective validator roster is empty (also via `LOPE_NO_DISCOVERY=1`). |
+| `--no-discovery` | `ask`, `pipe`, `vote`, `compare`, `review`, `deliberate`, `negotiate`, `execute`, `implement`, `flow run` | Exit `78` (`EX_CONFIG`) with a clear error instead of running first-run discovery when the effective validator roster is empty (also via `LOPE_NO_DISCOVERY=1`). Accepted as a no-op on `audit`, which shares pool flags but does not invoke validators. |
 | `--consensus quorum` | `review` | Normalized to `review --consensus` (unsupported modes such as `unanimous` exit `2`). |
 | `--rounds N` | `negotiate` | Compatibility alias normalized to `--max-rounds N`. |
 
@@ -412,15 +412,15 @@ Security note: gate commands are project-authored shell commands and run with th
 
 ### `lope team {list,enable,disable,add,remove,test,health,import-legacy-starter}`
 
-Manage the validator roster from the command line. Every edit is one transactional, cross-process locked call (holding `<config>.lock` from load through atomic rename; set `LOPE_CONFIG_LOCK_TIMEOUT` in seconds to tune the default 10s lock wait, exiting `75` on timeout). Mutators classify existing config state (`missing | valid | invalid | unreadable`) and refuse before writing if an existing file is invalid or unreadable, leaving bytes untouched. Built-in teammates (`claude`, `codex`, `opencode`, `gemini`, `aider`) are enabled by name; custom teammates use **subprocess** (any local CLI binary) or **HTTP** (any OpenAI-compatible or custom REST endpoint).
+Manage the validator roster from the command line. Every edit is one transactional, cross-process locked call (holding `<config>.lock` from load through atomic replace; set `LOPE_CONFIG_LOCK_TIMEOUT` in seconds between `0` and `3600` to tune the default 10s lock wait, exiting `75` on timeout or `2` on invalid values). Mutators and public `save` APIs strictly validate existing on-disk config state (`missing | valid | invalid | unreadable`, including provider shapes, finite floats, duplicate JSON keys, and non-regular files such as FIFOs) and refuse before writing if the existing file is invalid or unreadable, leaving bytes untouched. Non-team read commands (`ask`, `review`, `vote`, `compare`, `pipe`, `deliberate`, `negotiate`, `execute`, `implement`, `flow`, `status`) keep lenient v2.0.2 read behavior so configs accepted by v2.0.2 are never silently replaced by discovery. Teammate names must be canonical IDs (non-empty, with no whitespace, control characters, or `,;|` separators). Built-in teammates (`claude`, `codex`, `opencode`, `gemini`, `aider`) are enabled by name; custom teammates use **subprocess** (any local CLI binary) or **HTTP** (any OpenAI-compatible or custom REST endpoint).
 
 ```
 Usage: lope team {list,enable,disable,add,remove,test,health,import-legacy-starter} ...
 ```
 
-**`lope team list [--json]`** (default if no subcommand) — show active validators with source tags (`(built-in)` / `(custom subprocess|http)` / `(auto)` / `(?)`), disabled custom providers, disabled built-in tombstones, and installed built-ins that are available and not disabled. Never invokes any provider. With `--json`, emits a versioned schema (`{"schema": 1, "configState": "missing"|"valid"|"invalid"|"unreadable", "configReason": ..., "legacyStarter": bool, "primary": ..., "active": [...], "disabled": [...], "available": [...]}`) with per-member `pathAvailable` kept separate from saved membership.
+**`lope team list [--json]`** (default if no subcommand) — show active validators with source tags (`(built-in)` / `(custom subprocess|http)` / `(auto)` / `(?)`), disabled custom providers, disabled built-in tombstones, and installed built-ins that are available and not disabled. Never invokes any provider and never hangs on FIFOs or other non-regular files. With `--json`, emits a versioned schema (`{"schema": 1, "configState": "missing"|"valid"|"invalid"|"unreadable", "configReason": ..., "legacyStarter": bool, "primary": ..., "active": [...], "disabled": [...], "available": [...]}`) with per-member `pathAvailable` kept separate from saved membership (checking the saved `command[0]` for custom subprocess providers, `null` for custom HTTP providers, and the known CLI binary for built-in/auto rows).
 
-**`lope team import-legacy-starter`** — explicitly and losslessly convert the exact versionless legacy SleepBanana Desktop starter object (`primary`, `validators`, `parallel`, `timeout`, with no `version` or extra keys) into a v1 config, preserving members, primary, parallel mode, and timeout. Refuses already-v1 configs, missing files, unreadable files, and any other versionless JSON without modifying bytes.
+**`lope team import-legacy-starter`** — explicitly and losslessly convert the exact versionless legacy SleepBanana Desktop starter object (`primary`, `validators`, `parallel`, `timeout`, with no `version`, no extra keys, and no duplicate keys) into a v1 config, preserving members, primary, parallel mode, and timeout. Refuses already-v1 configs, duplicate keys, missing files, unreadable/non-regular files, and any other versionless JSON without modifying bytes.
 
 **`lope team enable NAME...`** — turn on an existing built-in or saved custom teammate without redefining it, clearing any persisted disabled tombstone for that ID.
 
@@ -429,7 +429,7 @@ lope team enable codex opencode
 lope team enable codex opencode --primary codex
 ```
 
-**`lope team disable NAME...`** — remove validators from the active roster without deleting custom provider config. Disabling a built-in or auto CLI persists its ID in `disabled` (a tombstone) so `team list` and `team list --json` distinguish it from never-selected CLIs and first-run discovery does not re-enroll it.
+**`lope team disable NAME...`** — remove validators from the active roster without deleting custom provider config. Disabling a built-in, an auto CLI, or a custom provider shadowing a discoverable CLI persists its ID in `disabled` (a tombstone), and first-run discovery excludes both `disabled` tombstones and inactive custom providers so disabled teammates are never re-enrolled or re-invoked automatically.
 
 ```
 lope team disable claude

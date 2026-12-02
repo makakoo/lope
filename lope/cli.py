@@ -1833,7 +1833,14 @@ def _cmd_jobs(args):
 
 
 def _cmd_configure():
-    from .config import ConfigLockError, ConfigLockTimeoutError, config_lock, load_state, save_unlocked
+    from .config import (
+        ConfigLockError,
+        ConfigLockTimeoutError,
+        ConfigLockTimeoutValueError,
+        config_lock,
+        load_state,
+        save_unlocked,
+    )
     from .logo import mascot
     print()
     print(mascot("let's set up your validators"))
@@ -1853,6 +1860,9 @@ def _cmd_configure():
     except ConfigLockTimeoutError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(EXIT_LOCK_TIMEOUT)
+    except ConfigLockTimeoutValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
     except ConfigLockError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -2080,12 +2090,20 @@ def _ensure_config(args=None):
                 file=sys.stderr,
             )
             sys.exit(EXIT_NO_VALIDATORS)
-        disabled_set = set(cfg.disabled)
+        disabled_custom = {
+            p.get("name")
+            for p in (cfg.providers or [])
+            if isinstance(p, dict)
+            and isinstance(p.get("name"), str)
+            and p.get("name")
+            and p.get("name") not in cfg.validators
+        }
+        disabled_set = set(cfg.disabled) | disabled_custom
         available = [c for c in discover() if c.name not in disabled_set]
         if not available:
             print("No AI CLIs detected. Install at least one of: claude, opencode, gemini, codex, aider")
             sys.exit(1)
-        if is_interactive() and not os.path.exists(default_path()):
+        if is_interactive() and not os.path.lexists(default_path()):
             from .config import ConfigLockError, config_lock, load_state, save_unlocked
 
             cfg = run_selector(available)
@@ -2093,7 +2111,7 @@ def _ensure_config(args=None):
             try:
                 with config_lock(cfg_path):
                     st = load_state(cfg_path, retries=0)
-                    if st.state in ("missing", "valid"):
+                    if st.state == "missing":
                         save_unlocked(cfg, cfg_path)
             except ConfigLockError:
                 pass
@@ -4895,7 +4913,12 @@ def _load_cfg_for_mutation_locked(cfg_path: str):
 
 def _run_team_mutation(cfg_path: str, fn) -> None:
     """Acquire cross-process lock from load through atomic rename."""
-    from .config import ConfigLockError, ConfigLockTimeoutError, config_lock
+    from .config import (
+        ConfigLockError,
+        ConfigLockTimeoutError,
+        ConfigLockTimeoutValueError,
+        config_lock,
+    )
 
     try:
         with config_lock(cfg_path):
@@ -4904,15 +4927,27 @@ def _run_team_mutation(cfg_path: str, fn) -> None:
     except ConfigLockTimeoutError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(EXIT_LOCK_TIMEOUT)
+    except ConfigLockTimeoutValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
     except ConfigLockError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
 
 
+def _is_canonical_id(raw: str) -> bool:
+    if not raw or raw != raw.strip():
+        return False
+    for ch in raw:
+        if ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch in ",;|":
+            return False
+    return True
+
+
 def _team_source_meta(name: str, cfg) -> Tuple[str, Optional[str]]:
     if name in _HARDCODED_VALIDATOR_NAMES:
         return "built-in", None
-    custom = next((p for p in cfg.providers if p.get("name") == name), None)
+    custom = next((p for p in reversed(cfg.providers) if p.get("name") == name), None)
     if custom is not None:
         ptype = custom.get("type")
         return "custom", (str(ptype) if ptype is not None else None)
@@ -4924,10 +4959,10 @@ def _team_source_meta(name: str, cfg) -> Tuple[str, Optional[str]]:
 def _team_member_path_available(name: str, cfg) -> Optional[bool]:
     import shutil
 
-    binary = _KNOWN_CLI_BINARIES.get(name)
-    if binary is not None:
-        return bool(shutil.which(binary))
-    custom = next((p for p in cfg.providers if p.get("name") == name), None)
+    if name in _HARDCODED_VALIDATOR_NAMES:
+        binary = _KNOWN_CLI_BINARIES.get(name)
+        return bool(binary and shutil.which(binary))
+    custom = next((p for p in reversed(cfg.providers) if p.get("name") == name), None)
     if custom is not None:
         if custom.get("type") == "subprocess":
             cmd = custom.get("command")
@@ -4935,6 +4970,9 @@ def _team_member_path_available(name: str, cfg) -> Optional[bool]:
                 return bool(shutil.which(cmd[0]))
             return False
         return None
+    binary = _KNOWN_CLI_BINARIES.get(name)
+    if binary is not None:
+        return bool(shutil.which(binary))
     return None
 
 
@@ -5130,6 +5168,7 @@ def _team_import_legacy_starter(cfg_path: str) -> None:
     from .config import (
         ConfigLockError,
         ConfigLockTimeoutError,
+        ConfigLockTimeoutValueError,
         config_lock,
         parse_legacy_starter,
         read_raw_json,
@@ -5138,7 +5177,7 @@ def _team_import_legacy_starter(cfg_path: str) -> None:
 
     try:
         with config_lock(cfg_path):
-            status, raw, reason = read_raw_json(cfg_path, retries=0)
+            status, raw, reason = read_raw_json(cfg_path, retries=0, strict_json=True)
             if status == "missing":
                 print(f"ERROR: no config file found at {cfg_path} to import.", file=sys.stderr)
                 sys.exit(1)
@@ -5174,6 +5213,9 @@ def _team_import_legacy_starter(cfg_path: str) -> None:
     except ConfigLockTimeoutError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(EXIT_LOCK_TIMEOUT)
+    except ConfigLockTimeoutValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
     except ConfigLockError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -5193,7 +5235,7 @@ def _team_classify_source(name: str, cfg) -> str:
     """Return a human-readable source tag for a validator name."""
     if name in _HARDCODED_VALIDATOR_NAMES:
         return "(built-in)"
-    custom = next((p for p in cfg.providers if p.get("name") == name), None)
+    custom = next((p for p in reversed(cfg.providers) if p.get("name") == name), None)
     if custom is not None:
         return f"(custom {custom.get('type', '?')})"
     try:
@@ -5239,11 +5281,20 @@ def _team_enable(args, cfg, cfg_path):
     """Enable built-in/known validators by name without redefining providers."""
     from .config import save_unlocked
 
+    if not args.names:
+        print("ERROR: no teammate names supplied", file=sys.stderr)
+        sys.exit(2)
+
     changed = []
     for raw in args.names:
-        name = raw.strip()
-        if not name:
-            continue
+        if not _is_canonical_id(raw):
+            print(
+                f"ERROR: invalid teammate name {raw!r}: must not be empty or contain "
+                "whitespace, control characters, or separators.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        name = raw
         if not _team_known_name(name, cfg):
             print(
                 f"ERROR: cannot enable unknown teammate {name!r}.\n"
@@ -5264,6 +5315,13 @@ def _team_enable(args, cfg, cfg_path):
 
     primary = getattr(args, "primary", None)
     if primary:
+        if not _is_canonical_id(primary):
+            print(
+                f"ERROR: invalid --primary {primary!r}: must not be empty or contain "
+                "whitespace, control characters, or separators.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
         if primary not in cfg.validators:
             print(
                 f"ERROR: --primary {primary!r} must be one of the enabled validators.",
@@ -5285,13 +5343,21 @@ def _team_enable(args, cfg, cfg_path):
 
 
 def _team_disable(args, cfg, cfg_path):
-    """Disable active validators while keeping any custom provider config and built-in tombstones."""
+    """Disable active validators while keeping any custom provider config and tombstones."""
     from .config import save_unlocked
 
-    requested = [n.strip() for n in args.names if n.strip()]
-    if not requested:
+    if not args.names:
         print("ERROR: no teammate names supplied", file=sys.stderr)
         sys.exit(2)
+    for raw in args.names:
+        if not _is_canonical_id(raw):
+            print(
+                f"ERROR: invalid teammate name {raw!r}: must not be empty or contain "
+                "whitespace, control characters, or separators.",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+    requested = list(args.names)
 
     missing = [n for n in requested if n not in cfg.validators]
     if missing:
@@ -5305,7 +5371,7 @@ def _team_disable(args, cfg, cfg_path):
     custom_names = {p.get("name") for p in cfg.providers}
     cfg.validators = [v for v in cfg.validators if v not in set(requested)]
     for name in requested:
-        if name not in custom_names and name not in cfg.disabled:
+        if (name not in custom_names or name in _KNOWN_CLI_BINARIES) and name not in cfg.disabled:
             cfg.disabled.append(name)
     if cfg.primary in requested:
         cfg.primary = cfg.validators[0] if cfg.validators else ""
@@ -5325,10 +5391,14 @@ def _team_add(args, cfg, cfg_path):
     from .config import save_unlocked
     from .generic_validators import _validate_provider_config, ConfigError
 
-    name = args.name.strip()
-    if not name:
+    raw_name = args.name
+    if not raw_name.strip():
         print("ERROR: name cannot be empty", file=sys.stderr)
         sys.exit(2)
+    if not _is_canonical_id(raw_name):
+        print("ERROR: name must not contain whitespace, control characters, or separators", file=sys.stderr)
+        sys.exit(2)
+    name = raw_name
     if name in _HARDCODED_VALIDATOR_NAMES:
         if _builtin_available(name):
             extra = f"Enable it with: lope team enable {name}"
@@ -5339,9 +5409,6 @@ def _team_add(args, cfg, cfg_path):
             f"{extra}. For one-off use: lope ask \"...\" --validators {name}",
             file=sys.stderr,
         )
-        sys.exit(2)
-    if any(ch in name for ch in " \t\n,;|"):
-        print("ERROR: name must not contain whitespace or separators", file=sys.stderr)
         sys.exit(2)
 
     existing = next((p for p in cfg.providers if p.get("name") == name), None)
@@ -5408,6 +5475,8 @@ def _team_add(args, cfg, cfg_path):
         # If this is the first validator ever, promote to primary automatically.
         if not cfg.primary and cfg.validators:
             cfg.primary = name
+    elif name in _KNOWN_CLI_BINARIES and name not in cfg.disabled:
+        cfg.disabled.append(name)
 
     if args.primary:
         if args.disabled:
@@ -5559,10 +5628,18 @@ def _team_remove(args, cfg, cfg_path):
     """Drop a teammate from providers + validators + disabled. Unset primary if it pointed there."""
     from .config import save_unlocked
 
-    name = args.name.strip()
-    if not name:
+    raw_name = args.name
+    if not raw_name:
         print("ERROR: name required", file=sys.stderr)
         sys.exit(2)
+    if not _is_canonical_id(raw_name):
+        print(
+            f"ERROR: invalid teammate name {raw_name!r}: must not be empty or contain "
+            "whitespace, control characters, or separators.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    name = raw_name
 
     providers_before = len(cfg.providers)
     cfg.providers = [p for p in cfg.providers if p.get("name") != name]

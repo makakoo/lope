@@ -37,11 +37,21 @@ fn is_custom_provider(name: &str, cfg: &LopeCfg) -> bool {
     cfg.providers.iter().any(|p| pname(p) == Some(name))
 }
 
+fn is_discoverable(name: &str) -> bool {
+    BUILTINS.contains(&name) || AUTO.contains(&name)
+}
+
+fn is_canonical_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw == raw.trim()
+        && !raw.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, ',' | ';' | '|'))
+}
+
 fn source(name: &str, cfg: &LopeCfg) -> String {
     if BUILTINS.contains(&name) {
         return "(built-in)".into();
     }
-    if let Some(p) = cfg.providers.iter().find(|p| pname(p) == Some(name)) {
+    if let Some(p) = cfg.providers.iter().rfind(|p| pname(p) == Some(name)) {
         return format!("(custom {})", p.get("type").map(config::py_str).unwrap_or_else(|| "?".into()));
     }
     if AUTO.contains(&name) {
@@ -54,7 +64,7 @@ fn source_meta(name: &str, cfg: &LopeCfg) -> (&'static str, Option<String>) {
     if BUILTINS.contains(&name) {
         return ("built-in", None);
     }
-    if let Some(p) = cfg.providers.iter().find(|p| pname(p) == Some(name)) {
+    if let Some(p) = cfg.providers.iter().rfind(|p| pname(p) == Some(name)) {
         let ptype = p.get("type").map(config::py_str);
         return ("custom", ptype);
     }
@@ -65,10 +75,12 @@ fn source_meta(name: &str, cfg: &LopeCfg) -> (&'static str, Option<String>) {
 }
 
 fn member_path_available(name: &str, cfg: &LopeCfg) -> Option<bool> {
-    if let Some(cli) = discover::KNOWN_CLIS.iter().find(|c| c.name == name) {
-        return Some(lope_core::paths::which(cli.binary).is_some());
+    if BUILTINS.contains(&name) {
+        if let Some(cli) = discover::KNOWN_CLIS.iter().find(|c| c.name == name) {
+            return Some(lope_core::paths::which(cli.binary).is_some());
+        }
     }
-    if let Some(p) = cfg.providers.iter().find(|p| pname(p) == Some(name)) {
+    if let Some(p) = cfg.providers.iter().rfind(|p| pname(p) == Some(name)) {
         if p.get("type").and_then(Value::as_str) == Some("subprocess") {
             if let Some(cmd0) =
                 p.get("command").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str)
@@ -80,6 +92,9 @@ fn member_path_available(name: &str, cfg: &LopeCfg) -> Option<bool> {
             return Some(false);
         }
         return None;
+    }
+    if let Some(cli) = discover::KNOWN_CLIS.iter().find(|c| c.name == name) {
+        return Some(lope_core::paths::which(cli.binary).is_some());
     }
     None
 }
@@ -112,10 +127,11 @@ fn refuse_bad_config(path: &Path, state: &str, reason: &str, for_read: bool) -> 
 }
 
 fn acquire_lock(path: &Path) -> Result<ConfigLock, Native> {
-    ConfigLock::acquire(path, config::configured_lock_timeout()).map_err(|e| {
+    ConfigLock::acquire_configured(path).map_err(|e| {
         eprintln!("ERROR: {e}");
         match e {
             ConfigLockError::Timeout { .. } => Native::Exit(lope_core::exit::RUN_LOCK_HELD),
+            ConfigLockError::InvalidTimeout { .. } => Native::Exit(lope_core::exit::USAGE),
             ConfigLockError::Io { .. } => Native::Exit(1),
         }
     })
@@ -149,11 +165,6 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
         })
         .unwrap_or_default();
     let sub_name = sub.unwrap_or("list");
-    if !matches!(sub_name, "add" | "test" | "health" | "import-legacy-starter")
-        && args.iter().any(|a| a.chars().any(|c| c.is_control() || c == '\\' || c == '\'' || c == '"'))
-    {
-        return Native::Delegate("name needs Python repr".into());
-    }
     let mut out = Out::new();
     match sub_name {
         "enable" => {
@@ -165,12 +176,22 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                 Ok(c) => c,
                 Err(n) => return n,
             };
+            if args.is_empty() {
+                drop(out);
+                eprintln!("ERROR: no teammate names supplied");
+                return Native::Exit(2);
+            }
             let mut changed = vec![];
             for raw in &args {
-                let name = raw.trim();
-                if name.is_empty() {
-                    continue;
+                if !is_canonical_id(raw) {
+                    drop(out);
+                    eprintln!(
+                        "ERROR: invalid teammate name {}: must not be empty or contain whitespace, control characters, or separators.",
+                        repr(raw)
+                    );
+                    return Native::Exit(2);
                 }
+                let name = raw.as_str();
                 if !known(name, &cfg) {
                     drop(out);
                     eprintln!(
@@ -199,6 +220,14 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                 .filter(|s| !s.is_empty());
             let n = names(&cfg);
             if let Some(p) = primary {
+                if !is_canonical_id(&p) {
+                    drop(out);
+                    eprintln!(
+                        "ERROR: invalid --primary {}: must not be empty or contain whitespace, control characters, or separators.",
+                        repr(&p)
+                    );
+                    return Native::Exit(2);
+                }
                 if !n.contains(&p) {
                     drop(out);
                     eprintln!("ERROR: --primary {} must be one of the enabled validators.", repr(&p));
@@ -228,12 +257,22 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                 Ok(c) => c,
                 Err(n) => return n,
             };
-            let requested: Vec<String> = args.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
-            if requested.is_empty() {
+            if args.is_empty() {
                 drop(out);
                 eprintln!("ERROR: no teammate names supplied");
                 return Native::Exit(2);
             }
+            for raw in &args {
+                if !is_canonical_id(raw) {
+                    drop(out);
+                    eprintln!(
+                        "ERROR: invalid teammate name {}: must not be empty or contain whitespace, control characters, or separators.",
+                        repr(raw)
+                    );
+                    return Native::Exit(2);
+                }
+            }
+            let requested: Vec<String> = args.clone();
             let active = names(&cfg);
             let missing: Vec<&String> = requested.iter().filter(|n| !active.contains(n)).collect();
             if !missing.is_empty() {
@@ -247,7 +286,7 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
             }
             cfg.validators.retain(|v| !requested.iter().any(|r| v.as_str() == Some(r)));
             for name in &requested {
-                if !is_custom_provider(name, &cfg) && !cfg.disabled.contains(name) {
+                if (!is_custom_provider(name, &cfg) || is_discoverable(name)) && !cfg.disabled.contains(name) {
                     cfg.disabled.push(name.clone());
                 }
             }
@@ -276,12 +315,25 @@ pub fn run(sub: Option<&str>, m: &ArgMatches) -> Native {
                 Ok(c) => c,
                 Err(n) => return n,
             };
-            let name = args.first().map(|s| s.trim().to_string()).unwrap_or_default();
-            if name.is_empty() {
+            let Some(raw) = args.first() else {
+                drop(out);
+                eprintln!("ERROR: name required");
+                return Native::Exit(2);
+            };
+            if raw.is_empty() {
                 drop(out);
                 eprintln!("ERROR: name required");
                 return Native::Exit(2);
             }
+            if !is_canonical_id(raw) {
+                drop(out);
+                eprintln!(
+                    "ERROR: invalid teammate name {}: must not be empty or contain whitespace, control characters, or separators.",
+                    repr(raw)
+                );
+                return Native::Exit(2);
+            }
+            let name = raw.clone();
             let before = cfg.providers.len();
             cfg.providers.retain(|p| pname(p) != Some(&name));
             let removed_provider = cfg.providers.len() < before;
@@ -577,11 +629,15 @@ fn team_import_legacy_starter(path: &Path, out: &mut Out) -> Native {
 
 fn team_add(m: &ArgMatches, cfg: &mut LopeCfg, path: &std::path::Path, out: &mut Out) -> Native {
     let raw_name = scope::os_str(m, "name").unwrap_or_default();
-    let name = raw_name.trim().to_string();
-    if name.is_empty() {
+    if raw_name.trim().is_empty() {
         eprintln!("ERROR: name cannot be empty");
         return Native::Exit(2);
     }
+    if !is_canonical_id(&raw_name) {
+        eprintln!("ERROR: name must not contain whitespace, control characters, or separators");
+        return Native::Exit(2);
+    }
+    let name = raw_name;
     if BUILTINS.contains(&name.as_str()) {
         let extra = if lope_core::paths::which(&name).is_some() {
             format!("Enable it with: lope team enable {name}")
@@ -592,10 +648,6 @@ fn team_add(m: &ArgMatches, cfg: &mut LopeCfg, path: &std::path::Path, out: &mut
             "ERROR: {} is a built-in validator, not a custom provider name. {extra}. For one-off use: lope ask \"...\" --validators {name}",
             repr(&name)
         );
-        return Native::Exit(2);
-    }
-    if name.chars().any(|ch| matches!(ch, ' ' | '\t' | '\n' | ',' | ';' | '|')) {
-        eprintln!("ERROR: name must not contain whitespace or separators");
         return Native::Exit(2);
     }
 
@@ -773,6 +825,8 @@ fn team_add(m: &ArgMatches, cfg: &mut LopeCfg, path: &std::path::Path, out: &mut
         if cfg.primary.is_empty() && !cfg.validators.is_empty() {
             cfg.primary = name.clone();
         }
+    } else if is_discoverable(&name) && !cfg.disabled.contains(&name) {
+        cfg.disabled.push(name.clone());
     }
 
     if primary {

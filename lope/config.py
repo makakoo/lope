@@ -15,6 +15,7 @@ import fcntl
 import json
 import math
 import os
+import stat
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ from .runtime import (
 
 VERSION = 1
 DEFAULT_LOCK_TIMEOUT_SECONDS = 10.0
+MAX_LOCK_TIMEOUT_SECONDS = 3600.0
 
 LEGACY_STARTER_KNOWN_IDS = frozenset({
     "aider",
@@ -57,6 +59,14 @@ class ConfigLockError(OSError):
 
 class ConfigLockTimeoutError(ConfigLockError):
     """Raised when waiting for the cross-process config lock times out."""
+
+
+class ConfigLockTimeoutValueError(ConfigLockError):
+    """Raised when LOPE_CONFIG_LOCK_TIMEOUT is invalid or out of range."""
+
+
+class ConfigWriteError(OSError):
+    """Raised when refusing to overwrite an invalid or unreadable config file."""
 
 
 @dataclass(frozen=True)
@@ -89,7 +99,6 @@ class LopeCfg:
     timeout: int
     parallel: bool
     providers: List[Dict[str, Any]] = field(default_factory=list)
-    disabled: List[str] = field(default_factory=list)
     learned_adapters: Dict[str, LearnedAdapter] = field(default_factory=dict)
     run_timeout: Optional[int] = None
     allow_unbounded_run: bool = False
@@ -98,6 +107,7 @@ class LopeCfg:
     max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES
     request_policy: str = "auto"
     max_chunks: int = DEFAULT_MAX_CHUNKS
+    disabled: List[str] = field(default_factory=list)
 
 
 def default_path() -> str:
@@ -157,13 +167,13 @@ def _hydrate_cfg_result(data: Any) -> Tuple[Optional[LopeCfg], Optional[str]]:
         raw_providers = data["providers"]
         if not isinstance(raw_providers, list):
             return None, "'providers' must be a JSON array"
+        from .generic_validators import ConfigError, _validate_provider_config
+
         for idx, entry in enumerate(raw_providers):
-            if not isinstance(entry, dict):
-                return None, f"'providers[{idx}]' must be a JSON object"
-            if "name" in entry and not isinstance(entry["name"], str):
-                return None, f"'providers[{idx}].name' must be a string"
-            if "type" in entry and not isinstance(entry["type"], str):
-                return None, f"'providers[{idx}].type' must be a string"
+            try:
+                _validate_provider_config(entry)
+            except ConfigError as exc:
+                return None, f"'providers[{idx}]' is invalid: {exc}"
         providers = list(raw_providers)
 
     if "disabled" not in data:
@@ -217,11 +227,15 @@ def _hydrate_cfg_result(data: Any) -> Tuple[Optional[LopeCfg], Optional[str]]:
             try:
                 ts = float(entry.get("timestamp", 0.0))
             except (TypeError, ValueError):
-                return None, f"'learned_adapters.{cli_name}.timestamp' must be numeric"
+                return None, f"'learned_adapters.{cli_name}.timestamp' must be a finite number"
+            if not math.isfinite(ts):
+                return None, f"'learned_adapters.{cli_name}.timestamp' must be a finite number"
             try:
                 conf = float(entry.get("confidence", 0.0))
             except (TypeError, ValueError):
-                return None, f"'learned_adapters.{cli_name}.confidence' must be numeric"
+                return None, f"'learned_adapters.{cli_name}.confidence' must be a finite number"
+            if not math.isfinite(conf):
+                return None, f"'learned_adapters.{cli_name}.confidence' must be a finite number"
             learned[cli_name] = LearnedAdapter(
                 argv_template=argv,
                 stdin_mode=entry.get("stdin_mode", "none"),
@@ -238,7 +252,6 @@ def _hydrate_cfg_result(data: Any) -> Tuple[Optional[LopeCfg], Optional[str]]:
             timeout=timeout,
             parallel=parallel,
             providers=providers,
-            disabled=disabled,
             learned_adapters=learned,
             run_timeout=run_timeout,
             allow_unbounded_run=allow_unbounded_run,
@@ -247,15 +260,94 @@ def _hydrate_cfg_result(data: Any) -> Tuple[Optional[LopeCfg], Optional[str]]:
             max_output_bytes=max_output_bytes,
             request_policy=request_policy,
             max_chunks=max_chunks,
+            disabled=disabled,
         ),
         None,
     )
 
 
 def _hydrate_cfg(data: Dict[str, Any]) -> Optional[LopeCfg]:
-    """Build a LopeCfg from a validated raw dict. Returns None on bad shape."""
-    cfg, _ = _hydrate_cfg_result(data)
-    return cfg
+    """Lenient v2.0.2 read hydration from a raw dict. Returns None on bad top-level shape
+    or non-finite numeric fields. Mutators use `_hydrate_cfg_result` instead."""
+    validators = data.get("validators")
+    if not isinstance(validators, list):
+        return None
+    primary = data.get("primary")
+    if not isinstance(primary, str):
+        return None
+    timeout = data.get("timeout", DEFAULT_MODEL_CALL_TIMEOUT_SECONDS)
+    if not isinstance(timeout, int):
+        return None
+    parallel = data.get("parallel", True)
+    if not isinstance(parallel, bool):
+        return None
+    providers = data.get("providers", [])
+    if not isinstance(providers, list):
+        providers = []
+    raw_disabled = data.get("disabled", [])
+    if isinstance(raw_disabled, list):
+        disabled = [item for item in raw_disabled if isinstance(item, str)]
+    else:
+        disabled = []
+    run_timeout = data.get("run_timeout")
+    if run_timeout is not None and (not isinstance(run_timeout, int) or run_timeout <= 0):
+        return None
+    allow_unbounded_run = data.get("allow_unbounded_run", False)
+    if not isinstance(allow_unbounded_run, bool):
+        return None
+    max_calls = data.get("max_calls", DEFAULT_MAX_EXTERNAL_CALLS)
+    max_input_bytes = data.get("max_input_bytes", DEFAULT_MAX_INPUT_BYTES)
+    max_output_bytes = data.get("max_output_bytes", DEFAULT_MAX_OUTPUT_BYTES)
+    max_chunks = data.get("max_chunks", DEFAULT_MAX_CHUNKS)
+    if not all(isinstance(v, int) and v > 0 for v in (
+        max_calls, max_input_bytes, max_output_bytes, max_chunks,
+    )):
+        return None
+    request_policy = data.get("request_policy", "auto")
+    if request_policy not in ("auto", "direct", "chunk"):
+        return None
+
+    learned_raw = data.get("learned_adapters", {})
+    learned: Dict[str, LearnedAdapter] = {}
+    if isinstance(learned_raw, dict):
+        for cli_name, entry in learned_raw.items():
+            if not isinstance(entry, dict):
+                continue
+            argv = entry.get("argv_template", [])
+            if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv):
+                continue
+            try:
+                ts = float(entry.get("timestamp", 0.0))
+                conf = float(entry.get("confidence", 0.0))
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(ts) or not math.isfinite(conf):
+                return None
+            learned[cli_name] = LearnedAdapter(
+                argv_template=argv,
+                stdin_mode=entry.get("stdin_mode", "none"),
+                stdout_parser=entry.get("stdout_parser", "plaintext"),
+                timestamp=ts,
+                source_cli=entry.get("source_cli", ""),
+                confidence=conf,
+            )
+
+    return LopeCfg(
+        validators=validators,
+        primary=primary,
+        timeout=timeout,
+        parallel=parallel,
+        providers=providers,
+        learned_adapters=learned,
+        run_timeout=run_timeout,
+        allow_unbounded_run=allow_unbounded_run,
+        max_calls=max_calls,
+        max_input_bytes=max_input_bytes,
+        max_output_bytes=max_output_bytes,
+        request_policy=request_policy,
+        max_chunks=max_chunks,
+        disabled=disabled,
+    )
 
 
 def parse_legacy_starter(data: Any) -> Tuple[Optional[LopeCfg], Optional[str]]:
@@ -318,42 +410,113 @@ def parse_legacy_starter(data: Any) -> Tuple[Optional[LopeCfg], Optional[str]]:
     )
 
 
-def is_legacy_starter_file(path: str) -> bool:
-    """True when `path` exists, parses as JSON, and matches the exact legacy starter."""
+def _no_duplicate_keys_hook(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    obj: Dict[str, Any] = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        obj[k] = v
+    return obj
+
+
+def _reject_non_finite_constant(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant {token!r}")
+
+
+def _file_kind_label(mode: int) -> str:
+    if stat.S_ISDIR(mode):
+        return "directory"
+    if stat.S_ISFIFO(mode):
+        return "fifo"
+    if stat.S_ISSOCK(mode):
+        return "socket"
+    if stat.S_ISCHR(mode):
+        return "char device"
+    if stat.S_ISBLK(mode):
+        return "block device"
+    return "special file"
+
+
+def _read_regular_file_bytes(path: str) -> Tuple[str, Optional[bytes], Optional[str]]:
+    """Read bytes from `path` only if it resolves to a regular file; refuses FIFOs
+    and other special files without blocking."""
     try:
-        with open(path, encoding="utf-8") as f:
-            raw = json.load(f)
-    except Exception:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return "missing", None, None
+    except OSError as exc:
+        return "unreadable", None, str(exc)
+
+    is_symlink = stat.S_ISLNK(st.st_mode)
+    if is_symlink:
+        try:
+            target_st = os.stat(path)
+        except FileNotFoundError as exc:
+            return "unreadable", None, f"dangling symlink: {exc}"
+        except OSError as exc:
+            return "unreadable", None, str(exc)
+    else:
+        target_st = st
+
+    if not stat.S_ISREG(target_st.st_mode):
+        return (
+            "unreadable",
+            None,
+            f"config path is not a regular file ({_file_kind_label(target_st.st_mode)})",
+        )
+
+    open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, open_flags)
+    except FileNotFoundError as exc:
+        if is_symlink:
+            return "unreadable", None, f"dangling symlink: {exc}"
+        return "missing", None, None
+    except OSError as exc:
+        return "unreadable", None, str(exc)
+
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            os.close(fd)
+            return (
+                "unreadable",
+                None,
+                f"config path is not a regular file ({_file_kind_label(fst.st_mode)})",
+            )
+    except OSError as exc:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return "unreadable", None, str(exc)
+
+    try:
+        with os.fdopen(fd, "rb") as f:
+            return "ok", f.read(), None
+    except OSError as exc:
+        return "unreadable", None, str(exc)
+
+
+def is_legacy_starter_file(path: str) -> bool:
+    """True when `path` is a regular file, parses strictly (no duplicate keys),
+    and matches the exact legacy starter."""
+    status, raw, _ = read_raw_json(path, retries=0, strict_json=True)
+    if status != "ok":
         return False
     cfg, _ = parse_legacy_starter(raw)
     return cfg is not None
 
 
-def read_raw_json(path: str, retries: int = 1) -> Tuple[str, Any, Optional[str]]:
+def read_raw_json(
+    path: str, retries: int = 1, *, strict_json: bool = True
+) -> Tuple[str, Any, Optional[str]]:
     """Read raw JSON with explicit state: ('missing'|'ok'|'invalid'|'unreadable', data, reason)."""
     attempt = 0
     while True:
-        try:
-            st = os.lstat(path)
-        except FileNotFoundError:
-            return "missing", None, None
-        except OSError as exc:
-            return "unreadable", None, str(exc)
-
-        is_symlink = os.path.islink(path)
-        try:
-            with open(path, "rb") as f:
-                raw_bytes = f.read()
-        except FileNotFoundError as exc:
-            if is_symlink:
-                return "unreadable", None, f"dangling symlink: {exc}"
-            if attempt < retries:
-                attempt += 1
-                time.sleep(0.05)
-                continue
-            return "missing", None, None
-        except OSError as exc:
-            return "unreadable", None, str(exc)
+        status, raw_bytes, reason = _read_regular_file_bytes(path)
+        if status != "ok" or raw_bytes is None:
+            return status, None, reason
 
         try:
             text = raw_bytes.decode("utf-8")
@@ -365,21 +528,27 @@ def read_raw_json(path: str, retries: int = 1) -> Tuple[str, Any, Optional[str]]
             return "invalid", None, f"config is not valid UTF-8: {exc}"
 
         try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError as exc:
+            if strict_json:
+                parsed = json.loads(
+                    text,
+                    object_pairs_hook=_no_duplicate_keys_hook,
+                    parse_constant=_reject_non_finite_constant,
+                )
+            else:
+                parsed = json.loads(text)
+        except (json.JSONDecodeError, ValueError) as exc:
             if attempt < retries:
                 attempt += 1
                 time.sleep(0.05)
                 continue
             return "invalid", None, f"invalid JSON: {exc}"
 
-        _ = st
         return "ok", parsed, None
 
 
 def load_state(path: str, retries: int = 1) -> ConfigLoadResult:
-    """Load config with typed state: missing | valid | invalid | unreadable."""
-    status, data, reason = read_raw_json(path, retries=retries)
+    """Load config strictly with typed state: missing | valid | invalid | unreadable."""
+    status, data, reason = read_raw_json(path, retries=retries, strict_json=True)
     if status == "missing":
         return ConfigLoadResult(state="missing")
     if status in ("invalid", "unreadable"):
@@ -391,17 +560,23 @@ def load_state(path: str, retries: int = 1) -> ConfigLoadResult:
 
 
 def _safe_read(path: str, retries: int = 1) -> Optional[Dict[str, Any]]:
-    """Read config JSON, tolerating the atomic-rename race on concurrent writers."""
-    status, data, _ = read_raw_json(path, retries=retries)
+    """Read config JSON leniently, tolerating atomic-rename races and never blocking on FIFOs."""
+    status, data, _ = read_raw_json(path, retries=retries, strict_json=False)
     if status != "ok":
         return None
     return data
 
 
 def load(path: str) -> Optional[LopeCfg]:
-    """Load config from JSON file. Returns None if missing, invalid, or unreadable."""
-    res = load_state(path)
-    return res.cfg if res.state == "valid" else None
+    """Lenient read load from JSON file (v2.0.2 read semantics). Returns None if
+    missing, unreadable, or unparseable. Mutators must use `load_state` instead."""
+    raw = _safe_read(path)
+    if raw is None:
+        return None
+    parsed = _parse_dict(raw)
+    if parsed is None:
+        return None
+    return _hydrate_cfg(parsed)
 
 
 def _env_list(name: str) -> Optional[List[str]]:
@@ -613,15 +788,29 @@ def _adapter_to_dict(adapter: LearnedAdapter) -> Dict[str, Any]:
     }
 
 
+def parse_lock_timeout(raw: str) -> float:
+    trimmed = raw.strip()
+    if not trimmed:
+        return DEFAULT_LOCK_TIMEOUT_SECONDS
+    try:
+        secs = float(trimmed)
+    except ValueError as exc:
+        raise ConfigLockTimeoutValueError(
+            f"invalid LOPE_CONFIG_LOCK_TIMEOUT={raw!r}: must be a finite number "
+            f"between 0 and {MAX_LOCK_TIMEOUT_SECONDS:.0f} seconds"
+        ) from exc
+    if not math.isfinite(secs) or secs < 0.0 or secs > MAX_LOCK_TIMEOUT_SECONDS:
+        raise ConfigLockTimeoutValueError(
+            f"invalid LOPE_CONFIG_LOCK_TIMEOUT={raw!r}: must be a finite number "
+            f"between 0 and {MAX_LOCK_TIMEOUT_SECONDS:.0f} seconds"
+        )
+    return secs
+
+
 def configured_lock_timeout() -> float:
-    raw = os.environ.get("LOPE_CONFIG_LOCK_TIMEOUT", "").strip()
-    if raw:
-        try:
-            secs = float(raw)
-            if math.isfinite(secs) and secs >= 0.0:
-                return secs
-        except ValueError:
-            pass
+    raw = os.environ.get("LOPE_CONFIG_LOCK_TIMEOUT", "")
+    if raw.strip():
+        return parse_lock_timeout(raw)
     return DEFAULT_LOCK_TIMEOUT_SECONDS
 
 
@@ -630,10 +819,45 @@ def config_lock(path: str, timeout: Optional[float] = None) -> Iterator[None]:
     """Acquire an exclusive cross-process flock on `<path>.lock` with bounded timeout."""
     target = Path(path)
     wait_secs = configured_lock_timeout() if timeout is None else timeout
+    if not math.isfinite(wait_secs) or wait_secs < 0.0 or wait_secs > MAX_LOCK_TIMEOUT_SECONDS:
+        raise ConfigLockTimeoutValueError(
+            f"invalid config lock timeout {wait_secs!r}: must be a finite number "
+            f"between 0 and {MAX_LOCK_TIMEOUT_SECONDS:.0f} seconds"
+        )
     lock_path = target.with_suffix(target.suffix + ".lock")
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        lock_fp = open(lock_path, "a+")
+        try:
+            lst = os.lstat(lock_path)
+            target_st = os.stat(lock_path) if stat.S_ISLNK(lst.st_mode) else lst
+            if not stat.S_ISREG(target_st.st_mode):
+                raise ConfigLockError(
+                    f"config lock path {lock_path} is not a regular file "
+                    f"({_file_kind_label(target_st.st_mode)})"
+                )
+        except FileNotFoundError:
+            pass
+        flags = os.O_CREAT | os.O_RDWR | os.O_APPEND | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(str(lock_path), flags, 0o600)
+        try:
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode):
+                os.close(fd)
+                raise ConfigLockError(
+                    f"config lock path {lock_path} is not a regular file "
+                    f"({_file_kind_label(fst.st_mode)})"
+                )
+        except ConfigLockError:
+            raise
+        except OSError as exc:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise ConfigLockError(f"failed to open config lock {lock_path}: {exc}") from exc
+        lock_fp = os.fdopen(fd, "a+")
+    except ConfigLockError:
+        raise
     except OSError as exc:
         raise ConfigLockError(f"failed to open config lock {lock_path}: {exc}") from exc
 
@@ -684,10 +908,14 @@ def _serialize_cfg(cfg: LopeCfg) -> Dict[str, Any]:
     if cfg.disabled:
         data["disabled"] = list(cfg.disabled)
     if cfg.learned_adapters:
-        data["learned_adapters"] = {
-            name: _adapter_to_dict(adapter)
-            for name, adapter in cfg.learned_adapters.items()
-        }
+        adapters_out: Dict[str, Any] = {}
+        for name, adapter in cfg.learned_adapters.items():
+            if not isinstance(adapter.timestamp, (int, float)) or not math.isfinite(adapter.timestamp):
+                raise ValueError(f"cannot serialize non-finite float for 'learned_adapters.{name}.timestamp'")
+            if not isinstance(adapter.confidence, (int, float)) or not math.isfinite(adapter.confidence):
+                raise ValueError(f"cannot serialize non-finite float for 'learned_adapters.{name}.confidence'")
+            adapters_out[name] = _adapter_to_dict(adapter)
+        data["learned_adapters"] = adapters_out
     if cfg.run_timeout is not None:
         data["run_timeout"] = cfg.run_timeout
     if cfg.allow_unbounded_run:
@@ -707,14 +935,15 @@ def _serialize_cfg(cfg: LopeCfg) -> Dict[str, Any]:
 
 def save_unlocked(cfg: LopeCfg, path: str) -> None:
     """Atomic write to `path`; caller must already hold `config_lock(path)`."""
+    data = _serialize_cfg(cfg)
+    encoded = json.dumps(data, allow_nan=False)
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    data = _serialize_cfg(cfg)
 
     tmp_fd, tmp_path = tempfile.mkstemp(dir=str(target.parent), suffix=".tmp")
     try:
         with os.fdopen(tmp_fd, "w") as f:
-            json.dump(data, f)
+            f.write(encoded)
             f.flush()
             os.fsync(f.fileno())
         Path(tmp_path).replace(target)
@@ -727,6 +956,14 @@ def save_unlocked(cfg: LopeCfg, path: str) -> None:
 
 
 def save(cfg: LopeCfg, path: str) -> None:
-    """Atomic, locked write to the given path with bounded lock timeout."""
+    """Atomic, locked write to the given path with bounded lock timeout.
+
+    Refuses to overwrite an existing invalid or unreadable config file.
+    """
     with config_lock(path):
+        st = load_state(path, retries=0)
+        if st.state in ("invalid", "unreadable"):
+            raise ConfigWriteError(
+                f"refusing to overwrite {st.state} config {path}: {st.reason or 'unknown error'}"
+            )
         save_unlocked(cfg, path)

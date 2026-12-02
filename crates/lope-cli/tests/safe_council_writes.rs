@@ -10,12 +10,46 @@
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use tempfile::TempDir;
+
+/// Cross-platform exclusive file lock helper for contention & timeout tests.
+struct HeldLock(fs::File);
+
+impl HeldLock {
+    fn acquire(lock_path: &Path) -> Self {
+        let file = fs::OpenOptions::new().create(true).append(true).read(true).open(lock_path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        }
+        #[cfg(not(unix))]
+        {
+            file.try_lock().expect("try_lock");
+        }
+        HeldLock(file)
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            unsafe {
+                libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = self.0.unlock();
+        }
+    }
+}
 
 const LOPE_BIN: &str = env!("CARGO_BIN_EXE_lope");
 
@@ -95,7 +129,7 @@ struct Sandbox {
 impl Sandbox {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
+        let root = fs::canonicalize(dir.path()).unwrap_or_else(|_| dir.path().to_path_buf());
         let lope_home = root.join("lope-home");
         let home = root.join("home");
         let work = root.join("work");
@@ -121,9 +155,29 @@ impl Sandbox {
 
     /// Put a stub binary on PATH that records any accidental execution to `log_path`.
     fn install_stub(&self, name: &str, log_path: &Path) -> PathBuf {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let p = self.bin.join(name);
+            let script = format!("#!/bin/sh\necho invoked >> \"{}\"\nexit 99\n", log_path.display());
+            fs::write(&p, script).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        }
+        #[cfg(not(unix))]
+        {
+            let p = self.bin.join(format!("{name}.cmd"));
+            let script = format!("@echo off\r\necho invoked >> \"{}\"\r\nexit /b 99\r\n", log_path.display());
+            fs::write(&p, script).unwrap();
+            p
+        }
+    }
+
+    #[cfg(unix)]
+    fn install_script(&self, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
         let p = self.bin.join(name);
-        let script = format!("#!/bin/sh\necho invoked >> \"{}\"\nexit 99\n", log_path.display());
-        fs::write(&p, script).unwrap();
+        fs::write(&p, body).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
@@ -135,9 +189,14 @@ impl Sandbox {
             .env_clear()
             .env("LOPE_HOME", &self.lope_home)
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
             .env("LOPE_WORKDIR", &self.work)
             .env("PATH", &self.bin)
             .env("LOPE_PYTHON", "/nonexistent/cw62-python");
+        #[cfg(windows)]
+        if let Ok(sr) = std::env::var("SYSTEMROOT") {
+            c.env("SYSTEMROOT", sr);
+        }
         for (k, v) in extra_env {
             c.env(k, v);
         }
@@ -197,8 +256,10 @@ fn cw62_1_mutators_refuse_invalid_and_nested_invalid_configs_without_writing() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn cw62_1_mutators_refuse_unreadable_config_without_writing() {
+    use std::os::unix::fs::PermissionsExt;
     if unsafe { libc::geteuid() } == 0 {
         // Root bypasses mode 0000 permissions.
         return;
@@ -360,11 +421,9 @@ fn cw62_3_concurrent_team_enable_race_20_trials_loses_zero_updates() {
     // Forced-contention race (mirrors cw61 `race-lock`): hold config.json.lock across launch,
     // then release; both writers must queue cleanly and preserve both additions.
     {
-        use std::os::unix::io::AsRawFd;
         sb.write_config_bytes(blank_v1);
         let lock_path = sb.lope_home.join("config.json.lock");
-        let lock_file = fs::OpenOptions::new().create(true).append(true).read(true).open(&lock_path).unwrap();
-        assert_eq!(unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        let held = HeldLock::acquire(&lock_path);
 
         let barrier = Arc::new(Barrier::new(3));
         let spawn_enabler = |id: &'static str| {
@@ -381,6 +440,7 @@ fn cw62_3_concurrent_team_enable_race_20_trials_loses_zero_updates() {
                     .env_clear()
                     .env("LOPE_HOME", &lh)
                     .env("HOME", &hm)
+                    .env("USERPROFILE", &hm)
                     .env("LOPE_WORKDIR", &wk)
                     .env("PATH", &bn)
                     .env("LOPE_PYTHON", "/nonexistent/cw62-python")
@@ -392,8 +452,7 @@ fn cw62_3_concurrent_team_enable_race_20_trials_loses_zero_updates() {
         let h2 = spawn_enabler("claude");
         barrier.wait();
         thread::sleep(std::time::Duration::from_millis(120));
-        unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_UN) };
-        drop(lock_file);
+        drop(held);
 
         let o1 = h1.join().unwrap();
         let o2 = h2.join().unwrap();
@@ -409,16 +468,13 @@ fn cw62_3_concurrent_team_enable_race_20_trials_loses_zero_updates() {
 
 #[test]
 fn cw62_3_lock_timeout_fails_cleanly_without_modifying_config() {
-    use std::os::unix::io::AsRawFd;
-
     let sb = Sandbox::new();
     let initial =
         br#"{"version":1,"validators":["codex"],"primary":"codex","timeout":480,"parallel":true,"providers":[]}"#;
     sb.write_config_bytes(initial);
 
     let lock_path = sb.lope_home.join("config.json.lock");
-    let lock_file = fs::OpenOptions::new().create(true).append(true).read(true).open(&lock_path).unwrap();
-    assert_eq!(unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    let held = HeldLock::acquire(&lock_path);
 
     let mut child = Command::new(LOPE_BIN)
         .args(["team", "enable", "claude"])
@@ -426,6 +482,7 @@ fn cw62_3_lock_timeout_fails_cleanly_without_modifying_config() {
         .env_clear()
         .env("LOPE_HOME", &sb.lope_home)
         .env("HOME", &sb.home)
+        .env("USERPROFILE", &sb.home)
         .env("LOPE_WORKDIR", &sb.work)
         .env("PATH", &sb.bin)
         .env("LOPE_PYTHON", "/nonexistent/cw62-python")
@@ -446,8 +503,7 @@ fn cw62_3_lock_timeout_fails_cleanly_without_modifying_config() {
         thread::sleep(std::time::Duration::from_millis(20));
     };
     let out = child.wait_with_output().unwrap();
-    unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_UN) };
-    drop(lock_file);
+    drop(held);
 
     assert!(!timed_out, "lope hung on held lock instead of timing out");
     assert!(!out.status.success(), "expected lock timeout failure, got exit 0");
@@ -541,15 +597,19 @@ fn cw62_4_team_list_json_versioned_with_path_availability_and_no_provider_invoca
     assert_eq!(j["legacyStarter"], true);
 
     // 5. Unreadable config reports configState="unreadable"
-    if unsafe { libc::geteuid() } != 0 {
-        fs::set_permissions(sb.config_path(), fs::Permissions::from_mode(0o000)).unwrap();
-        let out = sb.cmd(&["team", "list", "--json"], &[]);
-        fs::set_permissions(sb.config_path(), fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(out.status.success());
-        let j: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(j["schema"], 1);
-        assert_eq!(j["configState"], "unreadable");
-        assert!(j["configReason"].as_str().is_some_and(|s| !s.is_empty()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } != 0 {
+            fs::set_permissions(sb.config_path(), fs::Permissions::from_mode(0o000)).unwrap();
+            let out = sb.cmd(&["team", "list", "--json"], &[]);
+            fs::set_permissions(sb.config_path(), fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(out.status.success());
+            let j: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(j["schema"], 1);
+            assert_eq!(j["configState"], "unreadable");
+            assert!(j["configReason"].as_str().is_some_and(|s| !s.is_empty()));
+        }
     }
 
     // Stub binary was NEVER invoked across all list --json calls.
@@ -632,4 +692,459 @@ fn cw62_6_disabled_builtin_tombstone_persists_lists_and_clears_on_enable() {
     assert_eq!(v_after["validators"], serde_json::json!(["codex", "opencode", "gemini"]));
     assert!(v_after.get("disabled").is_none(), "empty disabled list should be omitted: {v_after}");
     assert!(!invoke_log.exists());
+}
+
+// ---------------------------------------------------------------------------
+// CW-6.2 review findings (1–15) regression tests
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn cw62_review_1_native_first_run_selector_preserves_concurrent_edit() {
+    let sb = Sandbox::new();
+    // Install a quick claude CLI so interactive first-run discovery detects it and finishes cleanly.
+    sb.install_script("claude", "#!/bin/sh\necho claude-ok\n");
+
+    let driver = r#"
+import os, pty, select, subprocess, sys, time
+
+lope_bin, lope_home, home, work, bindir = sys.argv[1:6]
+env = {
+    "LOPE_HOME": lope_home,
+    "HOME": home,
+    "LOPE_WORKDIR": work,
+    "PATH": bindir + ":/usr/bin:/bin",
+    "LOPE_PYTHON": "/nonexistent/cw62-python",
+}
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    [lope_bin, "ask", "hello"],
+    cwd=work,
+    env=env,
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    close_fds=True,
+)
+os.close(slave)
+
+buf = b""
+deadline = time.monotonic() + 10.0
+while b"Select validators" not in buf and time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            buf += chunk
+        except OSError:
+            break
+
+assert b"Select validators" in buf, f"selector prompt never appeared: {buf!r}"
+
+# Concurrent edit while selector is waiting for input.
+add_res = subprocess.run(
+    [lope_bin, "team", "add", "local", "--cmd", "/bin/echo {prompt}"],
+    cwd=work,
+    env=env,
+    capture_output=True,
+    text=True,
+    timeout=10,
+)
+assert add_res.returncode == 0, add_res.stderr
+
+# Finish the 3 interactive selector prompts (validators, primary, parallel).
+for _ in range(3):
+    os.write(master, b"\n")
+    time.sleep(0.1)
+
+deadline = time.monotonic() + 10.0
+while proc.poll() is None and time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            if not os.read(master, 4096):
+                break
+        except OSError:
+            break
+os.close(master)
+proc.wait(timeout=10)
+"#;
+
+    let out = Command::new("/usr/bin/python3")
+        .args(["-c", driver, LOPE_BIN])
+        .arg(&sb.lope_home)
+        .arg(&sb.home)
+        .arg(&sb.work)
+        .arg(&sb.bin)
+        .output()
+        .expect("run pty driver");
+    assert!(
+        out.status.success(),
+        "pty driver failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let saved: Value = serde_json::from_slice(&sb.read_config_bytes()).unwrap();
+    let validators: Vec<&str> = saved["validators"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert_eq!(validators, vec!["local"], "first-run selector overwrote concurrent edit: {saved}");
+    assert!(
+        saved["providers"].as_array().unwrap().iter().any(|p| p["name"] == "local"),
+        "local custom provider was erased: {saved}"
+    );
+}
+
+#[test]
+fn cw62_review_2_native_mutators_never_delegate_before_safety_check_and_refuse_non_canonical_ids() {
+    let sb = Sandbox::new();
+    let delegated_marker = sb.lope_home.join("python-delegated.log");
+    // Poison Python binary: if native ever delegates to it, it logs and clobbers config.json.
+    #[cfg(unix)]
+    let poison_py = sb.install_script(
+        "poison-python",
+        &format!(
+            "#!/bin/sh\necho delegated >> \"{}\"\nprintf '{{\"clobbered\":true}}' > \"$LOPE_HOME/config.json\"\nexit 0\n",
+            delegated_marker.display()
+        ),
+    );
+    #[cfg(not(unix))]
+    let poison_py = sb.install_stub("poison-python", &delegated_marker);
+    let poison_py_str = poison_py.to_string_lossy().into_owned();
+
+    // 1. Invalid config `{` + non-canonical ID `codex\t` must NOT delegate and must leave `{` intact.
+    sb.write_config_bytes(b"{");
+    let out = sb.cmd(&["team", "enable", "codex\t"], &[("LOPE_PYTHON", &poison_py_str)]);
+    assert!(!out.status.success(), "expected refusal on invalid config with tabbed id");
+    assert!(!delegated_marker.exists(), "native delegated to Python before safety check!");
+    assert_eq!(sb.read_config_bytes(), b"{");
+
+    // 2. Invalid config `{` + abbreviated flag `--prim` (clap parse error -> pre-delegation guard).
+    let out_abbrev = sb.cmd(&["team", "enable", "codex", "--prim", "codex"], &[("LOPE_PYTHON", &poison_py_str)]);
+    assert!(!out_abbrev.status.success(), "expected pre-delegation refusal on invalid config");
+    assert!(!delegated_marker.exists(), "native delegated abbreviated flag mutator on invalid config!");
+    assert_eq!(sb.read_config_bytes(), b"{");
+
+    // 3. Even on missing/valid config, non-canonical IDs (tabs, spaces, control chars) are refused.
+    fs::remove_file(sb.config_path()).unwrap();
+    for bad_argv in [
+        &["team", "enable", "codex\t"][..],
+        &["team", "enable", " codex"][..],
+        &["team", "enable", "codex", "--primary", "codex\t"][..],
+        &["team", "disable", "codex\t"][..],
+        &["team", "remove", "codex\t"][..],
+        &["team", "add", "local\t", "--cmd", "/bin/echo {prompt}"][..],
+    ] {
+        let out = sb.cmd(bad_argv, &[("LOPE_PYTHON", &poison_py_str)]);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "argv={bad_argv:?}: expected exit 2 for non-canonical id, got {:?}; stderr={}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!delegated_marker.exists(), "argv={bad_argv:?} delegated to Python!");
+        assert!(!sb.config_path().exists(), "argv={bad_argv:?} wrote config.json!");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cw62_review_4_reads_stay_lenient_writes_are_strict() {
+    let sb = Sandbox::new();
+    let invoked = sb.lope_home.join("invoked.log");
+    sb.install_script(
+        "codex",
+        &format!("#!/bin/sh\necho codex >> \"{}\"\necho codex-answer\n", invoked.display()),
+    );
+    sb.install_script(
+        "claude",
+        &format!("#!/bin/sh\necho claude >> \"{}\"\necho claude-answer\n", invoked.display()),
+    );
+
+    let raw = br#"{"version":1,"validators":["codex"],"primary":"codex","learned_adapters":{"unused":{"argv_template":"oops"}}}"#;
+    sb.write_config_bytes(raw);
+
+    // Non-team read (`lope ask`) keeps 2.0.2 lenient behavior: routes to codex, NOT claude.
+    let ask = sb.cmd(&["ask", "hello"], &[]);
+    assert!(
+        ask.status.success(),
+        "lenient ask failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&ask.stdout),
+        String::from_utf8_lossy(&ask.stderr)
+    );
+    let log_text = fs::read_to_string(&invoked).unwrap_or_default();
+    assert!(log_text.contains("codex"), "codex was not invoked: {log_text}");
+    assert!(!log_text.contains("claude"), "claude must not be substituted via discovery: {log_text}");
+
+    // Strict write guard still refuses mutators and leaves bytes untouched.
+    let mut_out = sb.cmd(&["team", "enable", "gemini"], &[]);
+    assert!(!mut_out.status.success(), "mutator must refuse bad learned_adapter");
+    assert_eq!(sb.read_config_bytes(), raw);
+
+    // `team list --json` reports invalid state so callers know writes will refuse.
+    let lj = sb.cmd(&["team", "list", "--json"], &[]);
+    assert!(lj.status.success());
+    let j: Value = serde_json::from_slice(&lj.stdout).unwrap();
+    assert_eq!(j["configState"], "invalid");
+}
+
+#[test]
+fn cw62_review_5_malformed_providers_rejected_by_write_guard_and_list_json() {
+    let sb = Sandbox::new();
+    let raw = br#"{"version":1,"validators":["codex"],"primary":"codex","providers":[{"name":"bad","type":"subprocess","command":42}]}"#;
+    sb.write_config_bytes(raw);
+
+    let lj = sb.cmd(&["team", "list", "--json"], &[]);
+    assert!(lj.status.success());
+    let j: Value = serde_json::from_slice(&lj.stdout).unwrap();
+    assert_eq!(j["configState"], "invalid", "malformed provider must classify as invalid: {j}");
+    assert!(
+        j["configReason"].as_str().is_some_and(|r| r.contains("command") || r.contains("providers")),
+        "unexpected reason: {j}"
+    );
+
+    let en = sb.cmd(&["team", "enable", "codex"], &[]);
+    assert!(!en.status.success(), "team enable must refuse config with malformed provider");
+    assert_eq!(sb.read_config_bytes(), raw, "malformed provider config bytes must remain untouched");
+}
+
+#[test]
+fn cw62_review_7_legacy_import_rejects_duplicate_keys() {
+    let sb = Sandbox::new();
+    let dup = br#"{"primary":"codex","validators":["codex","gemini"],"validators":["codex"],"parallel":true,"timeout":900}"#;
+    sb.write_config_bytes(dup);
+
+    let lj = sb.cmd(&["team", "list", "--json"], &[]);
+    assert!(lj.status.success());
+    let j: Value = serde_json::from_slice(&lj.stdout).unwrap();
+    assert_eq!(j["configState"], "invalid");
+    assert_eq!(j["legacyStarter"], false, "duplicate-key JSON must not match legacyStarter: {j}");
+
+    let imp = sb.cmd(&["team", "import-legacy-starter"], &[]);
+    assert!(!imp.status.success(), "import-legacy-starter must reject duplicate keys");
+    assert_eq!(sb.read_config_bytes(), dup, "duplicate-key legacy file must stay untouched");
+}
+
+#[cfg(unix)]
+#[test]
+fn cw62_review_8_disabled_custom_provider_shadowing_auto_cli_not_reinvoked() {
+    let sb = Sandbox::new();
+    let invoked = sb.lope_home.join("invoked.log");
+    // `ollama` is the ONLY discoverable CLI on PATH.
+    sb.install_stub("ollama", &invoked);
+    let custom_echo = sb.install_script(
+        "custom-echo",
+        &format!("#!/bin/sh\necho custom-ran >> \"{}\"\necho hi\n", invoked.display()),
+    );
+    let custom_cmd = format!("{} {{prompt}}", custom_echo.display());
+
+    assert!(sb.cmd(&["team", "add", "ollama", "--cmd", &custom_cmd], &[]).status.success());
+    assert!(sb.cmd(&["team", "disable", "ollama"], &[]).status.success());
+
+    let ask = sb.cmd(&["ask", "hello"], &[]);
+    assert!(!ask.status.success(), "disabled custom ollama must not be re-selected by discovery");
+    assert!(!invoked.exists(), "disabled custom provider or ollama stub was invoked!");
+
+    // Also test adding directly with `--disabled` without ever enabling.
+    let sb2 = Sandbox::new();
+    let invoked2 = sb2.lope_home.join("invoked.log");
+    sb2.install_stub("ollama", &invoked2);
+    let custom_echo2 = sb2.install_script(
+        "custom-echo",
+        &format!("#!/bin/sh\necho custom-ran >> \"{}\"\necho hi\n", invoked2.display()),
+    );
+    let custom_cmd2 = format!("{} {{prompt}}", custom_echo2.display());
+    assert!(sb2.cmd(&["team", "add", "ollama", "--cmd", &custom_cmd2, "--disabled"], &[]).status.success());
+    let ask2 = sb2.cmd(&["ask", "hello"], &[]);
+    assert!(!ask2.status.success(), "add --disabled custom ollama must not be discovered");
+    assert!(!invoked2.exists(), "add --disabled custom provider was invoked!");
+}
+
+#[test]
+fn cw62_review_9_json_path_available_uses_custom_command_over_auto_id() {
+    let sb = Sandbox::new();
+    let log_path = sb.lope_home.join("invoked.log");
+    // `ollama` is ABSENT from PATH, while our custom executable IS present.
+    let custom_bin = sb.install_stub("my-echo", &log_path);
+    let cmd_str = format!("{} {{prompt}}", custom_bin.display());
+
+    let add_sub = sb.cmd(&["team", "add", "ollama", "--cmd", &cmd_str], &[]);
+    assert!(add_sub.status.success(), "add custom ollama subprocess failed: {}", String::from_utf8_lossy(&add_sub.stderr));
+
+    let lj = sb.cmd(&["team", "list", "--json"], &[]);
+    assert!(lj.status.success());
+    let j: Value = serde_json::from_slice(&lj.stdout).unwrap();
+    let row = j["active"].as_array().unwrap().iter().find(|m| m["id"] == "ollama").unwrap();
+    assert_eq!(row["source"], "custom");
+    assert_eq!(row["providerType"], "subprocess");
+    assert_eq!(row["pathAvailable"], true, "custom subprocess shadowing ollama must check saved command: {row}");
+
+    // Custom HTTP provider shadowing auto ID `ollama` must report `pathAvailable: null`.
+    let add_http = sb.cmd(
+        &[
+            "team",
+            "add",
+            "ollama",
+            "--url",
+            "http://127.0.0.1:1/v1/chat/completions",
+            "--model",
+            "m",
+            "--force",
+        ],
+        &[],
+    );
+    assert!(add_http.status.success(), "add custom ollama http failed: {}", String::from_utf8_lossy(&add_http.stderr));
+
+    let lj2 = sb.cmd(&["team", "list", "--json"], &[]);
+    assert!(lj2.status.success());
+    let j2: Value = serde_json::from_slice(&lj2.stdout).unwrap();
+    let row2 = j2["active"].as_array().unwrap().iter().find(|m| m["id"] == "ollama").unwrap();
+    assert_eq!(row2["source"], "custom");
+    assert_eq!(row2["providerType"], "http");
+    assert!(row2["pathAvailable"].is_null(), "custom HTTP provider shadowing ollama must have null pathAvailable: {row2}");
+    assert!(!log_path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cw62_review_10_fifo_config_does_not_block_or_hold_lock() {
+    use std::ffi::CString;
+    use std::os::unix::fs::FileTypeExt;
+
+    let sb = Sandbox::new();
+    let cfg_path = sb.config_path();
+    let c_path = CString::new(cfg_path.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+
+    // 1. `team enable codex` must fail promptly (never block holding config.json.lock).
+    let start = std::time::Instant::now();
+    let mut child = Command::new(LOPE_BIN)
+        .args(["team", "enable", "codex"])
+        .current_dir(&sb.work)
+        .env_clear()
+        .env("LOPE_HOME", &sb.lope_home)
+        .env("HOME", &sb.home)
+        .env("LOPE_WORKDIR", &sb.work)
+        .env("PATH", &sb.bin)
+        .env("LOPE_PYTHON", "/nonexistent/cw62-python")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let hung = loop {
+        if child.try_wait().unwrap().is_some() {
+            break false;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(3) {
+            let _ = child.kill();
+            break true;
+        }
+        thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let out = child.wait_with_output().unwrap();
+    assert!(!hung, "team enable hung on FIFO config.json");
+    assert!(!out.status.success(), "team enable must refuse FIFO");
+    let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    assert!(stderr.contains("unreadable") || stderr.contains("regular file"), "stderr={stderr}");
+
+    // 2. `team list --json` must return `configState: "unreadable"` promptly without hanging.
+    let start2 = std::time::Instant::now();
+    let lj = sb.cmd(&["team", "list", "--json"], &[]);
+    assert!(start2.elapsed() < std::time::Duration::from_secs(3), "team list --json blocked on FIFO");
+    assert!(lj.status.success());
+    let j: Value = serde_json::from_slice(&lj.stdout).unwrap();
+    assert_eq!(j["configState"], "unreadable", "FIFO must report unreadable: {j}");
+    assert!(j["configReason"].as_str().is_some_and(|r| r.contains("regular file") || r.contains("fifo")));
+
+    // FIFO itself remains untouched.
+    assert!(fs::symlink_metadata(&cfg_path).unwrap().file_type().is_fifo());
+}
+
+#[test]
+fn cw62_review_10_directory_config_returns_unreadable() {
+    let sb = Sandbox::new();
+    fs::create_dir(sb.config_path()).unwrap();
+
+    let en = sb.cmd(&["team", "enable", "codex"], &[]);
+    assert!(!en.status.success());
+    let lj = sb.cmd(&["team", "list", "--json"], &[]);
+    assert!(lj.status.success());
+    let j: Value = serde_json::from_slice(&lj.stdout).unwrap();
+    assert_eq!(j["configState"], "unreadable");
+}
+
+#[test]
+fn cw62_review_11_nan_timestamp_string_refused_without_corrupting_config() {
+    let sb = Sandbox::new();
+    let raw = br#"{"version":1,"validators":["codex"],"primary":"codex","learned_adapters":{"x":{"argv_template":["codex"],"timestamp":"NaN"}}}"#;
+    sb.write_config_bytes(raw);
+
+    let lj = sb.cmd(&["team", "list", "--json"], &[]);
+    assert!(lj.status.success());
+    let j: Value = serde_json::from_slice(&lj.stdout).unwrap();
+    assert_eq!(j["configState"], "invalid", "NaN timestamp must be invalid: {j}");
+
+    let en = sb.cmd(&["team", "enable", "gemini"], &[]);
+    assert!(!en.status.success(), "team enable must refuse NaN timestamp");
+    assert_eq!(sb.read_config_bytes(), raw, "config bytes must remain untouched");
+}
+
+#[test]
+fn cw62_review_13_lock_timeout_overflow_returns_controlled_error() {
+    let sb = Sandbox::new();
+    let out = sb.cmd(&["team", "enable", "codex"], &[("LOPE_CONFIG_LOCK_TIMEOUT", "1e30")]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "expected controlled exit 2 (not 101 panic), got {:?}; stderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("LOPE_CONFIG_LOCK_TIMEOUT"), "stderr={stderr}");
+    assert!(!stderr.contains("panicked"), "must not panic: {stderr}");
+    assert!(!sb.config_path().exists(), "config.json must not be created on invalid timeout");
+}
+
+#[test]
+fn cw62_review_14_audit_no_discovery_exits_zero_and_docs_match() {
+    let sb = Sandbox::new();
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let readme = repo_root.join("README.md");
+    let readme_str = readme.to_string_lossy().into_owned();
+
+    let out = sb.cmd(&["audit", &readme_str, "--no-journal", "--no-discovery"], &[]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "audit --no-discovery is a no-op and must exit 0; stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    for rel in ["docs/reference.md", "crates/lope-cli/assets/reference.md"] {
+        let text = fs::read_to_string(repo_root.join(rel)).unwrap();
+        let line = text.lines().find(|l| l.starts_with("| `--no-discovery` |")).expect("missing --no-discovery row");
+        let cols: Vec<&str> = line.split('|').collect();
+        let verbs_col = cols[2];
+        assert!(!verbs_col.contains("`audit`"), "{rel}: audit must not be in --no-discovery exit-78 verbs: {line}");
+        assert!(cols[3].contains("`audit`"), "{rel}: audit no-op behavior must be documented: {line}");
+    }
+}
+
+#[test]
+fn cw62_review_15_safe_council_writes_gates_unix_apis() {
+    let src = include_str!("safe_council_writes.rs");
+    for (idx, line) in src.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("use std::os::unix::") {
+            // Every unix import must be indented inside a #[cfg(unix)] block, never at file root.
+            assert!(
+                line.starts_with(' '),
+                "line {}: ungated top-level std::os::unix import breaks Windows build: {line}",
+                idx + 1
+            );
+        }
+    }
 }

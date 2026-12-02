@@ -57,7 +57,7 @@ lope team test NAME [PROMPT]           # call generate() once, print answer
 lope team import-legacy-starter        # losslessly convert the exact legacy SleepBanana starter to v1
 ```
 
-All team mutators hold an exclusive cross-process lock (`<config>.lock`, tunable via `LOPE_CONFIG_LOCK_TIMEOUT`, exit `75` on timeout) from load through atomic rename and refuse to modify invalid or unreadable config files. To fail with exit `78` instead of first-run discovery when no validators are configured, pass `--no-discovery` or set `LOPE_NO_DISCOVERY=1`.
+All team mutators hold an exclusive cross-process lock (`<config>.lock`, tunable via `LOPE_CONFIG_LOCK_TIMEOUT` in `0..=3600s`, exit `75` on timeout, exit `2` on invalid values) from load through atomic replace and refuse to modify invalid, malformed-provider, or unreadable/non-regular config files. Teammate names must be canonical IDs (no whitespace, control characters, or `,;|`). To fail with exit `78` instead of first-run discovery when no validators are configured, pass `--no-discovery` or set `LOPE_NO_DISCOVERY=1` (validator-using verbs only; `audit` accepts it as a no-op).
 
 ## Add — paste a curl (easiest)
 

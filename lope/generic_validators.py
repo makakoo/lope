@@ -166,6 +166,10 @@ def _validate_provider_config(entry: Dict[str, Any]) -> None:
             raise ConfigError(
                 f"provider {name!r}: ${{VAR}} not allowed in url (leaks to server logs)"
             )
+        if "response_limit" in entry:
+            rl = entry["response_limit"]
+            if not isinstance(rl, int) or rl <= 0:
+                raise ConfigError(f"provider {name!r} response_limit must be positive")
 
 
 def _expand_env_str(s: str) -> str:

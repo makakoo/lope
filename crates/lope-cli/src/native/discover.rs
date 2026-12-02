@@ -45,7 +45,7 @@ pub fn defaults<'a>(available: &[&'a CliInfo]) -> Vec<&'a CliInfo> {
     available.iter().copied().take(2).collect()
 }
 
-fn is_interactive() -> bool {
+pub fn is_interactive() -> bool {
     std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stdout())
 }
 
@@ -172,12 +172,13 @@ pub fn run_configure() -> Native {
     out.flush();
     let cfg = run_selector(&available);
     let path = config::default_path();
-    let _lock = match config::ConfigLock::acquire(&path, config::configured_lock_timeout()) {
+    let _lock = match config::ConfigLock::acquire_configured(&path) {
         Ok(lock) => lock,
         Err(e) => {
             eprintln!("ERROR: {e}");
             let code = match e {
                 config::ConfigLockError::Timeout { .. } => lope_core::exit::RUN_LOCK_HELD,
+                config::ConfigLockError::InvalidTimeout { .. } => lope_core::exit::USAGE,
                 config::ConfigLockError::Io { .. } => 1,
             };
             return Native::Exit(code);

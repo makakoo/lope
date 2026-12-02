@@ -2,8 +2,7 @@
 
 use crate::journal::append_event;
 use lope_core::config::{
-    configured_lock_timeout, default_path, load_state_locked, save_unlocked, ConfigLoadState, ConfigLock,
-    LearnedAdapter, LopeCfg,
+    default_path, load_state_locked, save_unlocked, ConfigLoadState, ConfigLock, LearnedAdapter, LopeCfg,
 };
 use lope_providers::budget::Context;
 use lope_providers::generic::Validator;
@@ -205,7 +204,7 @@ fn smoke_test(cli_binary: &str, proposal: &LearnedAdapter) -> (bool, String) {
 
 fn persist_adapter(cli_name: &str, adapter: LearnedAdapter) {
     let path = default_path();
-    let Ok(_lock) = ConfigLock::acquire(&path, configured_lock_timeout()) else {
+    let Ok(_lock) = ConfigLock::acquire_configured(&path) else {
         return;
     };
     let mut cfg = match load_state_locked(&path) {
