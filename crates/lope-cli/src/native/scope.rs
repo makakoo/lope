@@ -91,8 +91,7 @@ pub fn resolve(m: &ArgMatches) -> Result<(LopeCfg, Pool), Native> {
         if disabled_set.is_empty() && !discover::is_interactive() {
             return Err(Native::Delegate("no validators configured (first-run flow)".into()));
         }
-        let available: Vec<_> =
-            discover::discover().into_iter().filter(|c| !disabled_set.contains(c.name)).collect();
+        let available: Vec<_> = discover::discover().into_iter().filter(|c| !disabled_set.contains(c.name)).collect();
         if available.is_empty() {
             println!("No AI CLIs detected. Install at least one of: claude, opencode, gemini, codex, aider");
             return Err(Native::Exit(1));
