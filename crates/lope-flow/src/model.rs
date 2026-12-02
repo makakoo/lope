@@ -55,13 +55,7 @@ impl NodeKind {
 }
 
 pub fn truthy(val: Option<&str>) -> bool {
-    val.map(|v| {
-        matches!(
-            v.trim().to_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-    .unwrap_or(false)
+    val.map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes" | "on")).unwrap_or(false)
 }
 
 pub fn normalize_kind(raw_type: &str, shape: &str) -> Result<NodeKind, FlowConfigError> {
@@ -119,10 +113,7 @@ impl FlowNode {
             None => Ok(default),
             Some(raw) if raw.trim().is_empty() => Ok(default),
             Some(raw) => raw.trim().parse::<i64>().map_err(|_| {
-                FlowConfigError(format!(
-                    "node {:?}: attribute {:?} must be an integer, got {:?}",
-                    self.id, key, raw
-                ))
+                FlowConfigError(format!("node {:?}: attribute {:?} must be an integer, got {:?}", self.id, key, raw))
             }),
         }
     }
@@ -140,16 +131,11 @@ impl FlowNode {
     }
 
     pub fn timeout(&self) -> Option<f64> {
-        self.attrs
-            .get("timeout")
-            .filter(|s| !s.trim().is_empty())
-            .and_then(|s| s.trim().parse::<f64>().ok())
+        self.attrs.get("timeout").filter(|s| !s.trim().is_empty()).and_then(|s| s.trim().parse::<f64>().ok())
     }
 
     pub fn retry(&self) -> usize {
-        self.int_attr("retry", 0)
-            .unwrap_or(0)
-            .clamp(0, MAX_RETRIES as i64) as usize
+        self.int_attr("retry", 0).unwrap_or(0).clamp(0, MAX_RETRIES as i64) as usize
     }
 
     pub fn retry_target(&self) -> Option<&str> {
@@ -187,16 +173,11 @@ pub struct FlowGraph {
 
 impl FlowGraph {
     pub fn ordered_nodes(&self) -> Vec<&FlowNode> {
-        self.node_order
-            .iter()
-            .filter_map(|id| self.nodes.get(id))
-            .collect()
+        self.node_order.iter().filter_map(|id| self.nodes.get(id)).collect()
     }
 
     pub fn node(&self, node_id: &str) -> Result<&FlowNode, FlowConfigError> {
-        self.nodes
-            .get(node_id)
-            .ok_or_else(|| FlowConfigError(format!("reference to undefined node {node_id:?}")))
+        self.nodes.get(node_id).ok_or_else(|| FlowConfigError(format!("reference to undefined node {node_id:?}")))
     }
 
     pub fn edges_from(&self, node_id: &str) -> Vec<&FlowEdge> {
@@ -208,11 +189,7 @@ impl FlowGraph {
     }
 
     pub fn barrier_sources(&self, node_id: &str) -> HashSet<String> {
-        self.in_edges(node_id)
-            .into_iter()
-            .filter(|e| !e.loop_restart)
-            .map(|e| e.source.clone())
-            .collect()
+        self.in_edges(node_id).into_iter().filter(|e| !e.loop_restart).map(|e| e.source.clone()).collect()
     }
 
     pub fn is_join(&self, node_id: &str) -> bool {
@@ -223,32 +200,24 @@ impl FlowGraph {
     }
 
     pub fn start_node(&self) -> Result<&FlowNode, FlowConfigError> {
-        let starts: Vec<&FlowNode> = self
-            .ordered_nodes()
-            .into_iter()
-            .filter(|n| n.kind == NodeKind::Start)
-            .collect();
+        let starts: Vec<&FlowNode> = self.ordered_nodes().into_iter().filter(|n| n.kind == NodeKind::Start).collect();
         match starts.len() {
             0 => Err(FlowConfigError("graph has no start node (type=\"start\")".into())),
             1 => Ok(starts[0]),
-            n => Err(FlowConfigError(format!(
-                "graph has {n} start nodes; exactly one is required"
-            ))),
+            n => Err(FlowConfigError(format!("graph has {n} start nodes; exactly one is required"))),
         }
     }
 
     pub fn exits(&self) -> Vec<&FlowNode> {
-        self.ordered_nodes()
-            .into_iter()
-            .filter(|n| n.kind == NodeKind::Exit)
-            .collect()
+        self.ordered_nodes().into_iter().filter(|n| n.kind == NodeKind::Exit).collect()
     }
 
     pub fn max_node_visits(&self) -> Result<usize, FlowConfigError> {
         if let Some(raw) = self.graph_attrs.get("max_node_visits").filter(|s| !s.is_empty()) {
-            let v: i64 = raw.trim().parse().map_err(|_| {
-                FlowConfigError(format!("graph max_node_visits must be an integer, got {raw:?}"))
-            })?;
+            let v: i64 = raw
+                .trim()
+                .parse()
+                .map_err(|_| FlowConfigError(format!("graph max_node_visits must be an integer, got {raw:?}")))?;
             return Ok(v.max(1) as usize);
         }
         Ok((8 * self.nodes.len()).max(50))
@@ -258,9 +227,10 @@ impl FlowGraph {
         let Some(raw) = self.graph_attrs.get("max_model_calls").filter(|s| !s.is_empty()) else {
             return Ok(None);
         };
-        let v: i64 = raw.trim().parse().map_err(|_| {
-            FlowConfigError(format!("graph max_model_calls must be an integer, got {raw:?}"))
-        })?;
+        let v: i64 = raw
+            .trim()
+            .parse()
+            .map_err(|_| FlowConfigError(format!("graph max_model_calls must be an integer, got {raw:?}")))?;
         if v <= 0 {
             return Err(FlowConfigError("graph max_model_calls must be positive".into()));
         }
@@ -333,11 +303,8 @@ pub fn edge_matches(edge: &FlowEdge, result: &NodeResult) -> bool {
         return false;
     }
     let op = caps.get(2).map(|m| m.as_str()).unwrap_or("=");
-    let val = caps
-        .get(3)
-        .map(|m| m.as_str().trim().trim_matches(|c| c == '"' || c == '\''))
-        .unwrap_or("")
-        .to_lowercase();
+    let val =
+        caps.get(3).map(|m| m.as_str().trim().trim_matches(|c| c == '"' || c == '\'')).unwrap_or("").to_lowercase();
     let actual = result.outcome.trim().to_lowercase();
     if op == "!=" {
         actual != val
@@ -349,22 +316,12 @@ pub fn edge_matches(edge: &FlowEdge, result: &NodeResult) -> bool {
 pub fn parse_outcome_block(text: &str, allowed: &[String]) -> (String, String) {
     static OUTCOME_RE: OnceLock<Regex> = OnceLock::new();
     static NOTE_RE: OnceLock<Regex> = OnceLock::new();
-    let outcome_re = OUTCOME_RE.get_or_init(|| {
-        Regex::new(r"(?im)^\s*outcome\s*:\s*([a-zA-Z_][a-zA-Z0-9_]*)").unwrap()
-    });
-    let note_re =
-        NOTE_RE.get_or_init(|| Regex::new(r"(?im)^\s*note\s*:\s*(.+?)\s*$").unwrap());
+    let outcome_re = OUTCOME_RE.get_or_init(|| Regex::new(r"(?im)^\s*outcome\s*:\s*([a-zA-Z_][a-zA-Z0-9_]*)").unwrap());
+    let note_re = NOTE_RE.get_or_init(|| Regex::new(r"(?im)^\s*note\s*:\s*(.+?)\s*$").unwrap());
 
-    let allowed_lower: HashMap<String, String> = allowed
-        .iter()
-        .filter(|a| !a.trim().is_empty())
-        .map(|a| (a.trim().to_lowercase(), a.clone()))
-        .collect();
-    let note = note_re
-        .captures(text)
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().trim().to_string())
-        .unwrap_or_default();
+    let allowed_lower: HashMap<String, String> =
+        allowed.iter().filter(|a| !a.trim().is_empty()).map(|a| (a.trim().to_lowercase(), a.clone())).collect();
+    let note = note_re.captures(text).and_then(|c| c.get(1)).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
 
     for cap in outcome_re.captures_iter(text) {
         let token = cap.get(1).map(|m| m.as_str().trim().to_lowercase()).unwrap_or_default();
@@ -377,25 +334,13 @@ pub fn parse_outcome_block(text: &str, allowed: &[String]) -> (String, String) {
     }
     (
         "infra_error".to_string(),
-        if note.is_empty() {
-            "no recognized outcome token in judge response".to_string()
-        } else {
-            note
-        },
+        if note.is_empty() { "no recognized outcome token in judge response".to_string() } else { note },
     )
 }
 
 pub fn outcome_instructions(allowed: &[String]) -> String {
-    let filtered: Vec<&str> = allowed
-        .iter()
-        .map(|s| s.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .collect();
-    let opts = if filtered.is_empty() {
-        "succeeded | failed".to_string()
-    } else {
-        filtered.join(" | ")
-    };
+    let filtered: Vec<&str> = allowed.iter().map(|s| s.as_str()).filter(|s| !s.trim().is_empty()).collect();
+    let opts = if filtered.is_empty() { "succeeded | failed".to_string() } else { filtered.join(" | ") };
     format!(
         "\n\nWhen you have decided, end your reply with EXACTLY this block:\n\
 ---OUTCOME---\n\
@@ -462,13 +407,7 @@ impl Blackboard {
         fs::create_dir_all(dir).ok()?;
         let safe: String = key
             .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
-                    c
-                } else {
-                    '-'
-                }
-            })
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') { c } else { '-' })
             .collect();
         let safe = safe.trim_matches('-');
         let safe = if safe.is_empty() { "value" } else { safe };
@@ -483,17 +422,9 @@ impl Blackboard {
     }
 
     pub fn set(&mut self, key: &str, value: &str) {
-        let used: usize = self
-            .data
-            .iter()
-            .filter(|(k, _)| k.as_str() != key)
-            .map(|(_, v)| v.len())
-            .sum();
+        let used: usize = self.data.iter().filter(|(k, _)| k.as_str() != key).map(|(_, v)| v.len()).sum();
         let remaining = self.total_inline_limit.saturating_sub(used);
-        self.data.insert(
-            key.to_string(),
-            Self::bounded(value, self.inline_limit.min(remaining)),
-        );
+        self.data.insert(key.to_string(), Self::bounded(value, self.inline_limit.min(remaining)));
     }
 
     pub fn get(&self, key: &str) -> &str {
@@ -504,17 +435,9 @@ impl Blackboard {
         let nid = &result.node_id;
         self.set(&format!("{nid}.outcome"), &result.outcome);
         self.set(&format!("{nid}.detail"), &result.detail);
-        let raw = if result.raw.is_empty() {
-            result.detail.as_str()
-        } else {
-            result.raw.as_str()
-        };
+        let raw = if result.raw.is_empty() { result.detail.as_str() } else { result.raw.as_str() };
         let key = format!("{nid}.out");
-        let reference = if raw.len() > self.inline_limit {
-            self.write_reference(&key, raw)
-        } else {
-            None
-        };
+        let reference = if raw.len() > self.inline_limit { self.write_reference(&key, raw) } else { None };
         if let Some(ref r) = reference {
             self.refs.insert(key.clone(), r.clone());
             self.set(&format!("{nid}.out_ref"), &r.to_string());
@@ -539,19 +462,11 @@ impl Blackboard {
             return String::new();
         }
         static PLACEHOLDER_RE: OnceLock<Regex> = OnceLock::new();
-        let re = PLACEHOLDER_RE.get_or_init(|| {
-            Regex::new(r"\$([a-zA-Z_][a-zA-Z0-9_]*)|\{([a-zA-Z_][a-zA-Z0-9_.]*)\}").unwrap()
-        });
+        let re = PLACEHOLDER_RE
+            .get_or_init(|| Regex::new(r"\$([a-zA-Z_][a-zA-Z0-9_]*)|\{([a-zA-Z_][a-zA-Z0-9_.]*)\}").unwrap());
         re.replace_all(template, |caps: &regex::Captures| {
-            let key = caps
-                .get(1)
-                .or_else(|| caps.get(2))
-                .map(|m| m.as_str())
-                .unwrap_or("");
-            self.data
-                .get(key)
-                .cloned()
-                .unwrap_or_else(|| caps.get(0).unwrap().as_str().to_string())
+            let key = caps.get(1).or_else(|| caps.get(2)).map(|m| m.as_str()).unwrap_or("");
+            self.data.get(key).cloned().unwrap_or_else(|| caps.get(0).unwrap().as_str().to_string())
         })
         .into_owned()
     }
@@ -592,10 +507,6 @@ impl FlowContext {
 
     pub fn validator_by_name(&self, name: Option<&str>) -> Option<Arc<dyn Validator>> {
         let name = name?;
-        self.pool
-            .validators
-            .iter()
-            .find(|v| v.name() == name)
-            .cloned()
+        self.pool.validators.iter().find(|v| v.name() == name).cloned()
     }
 }

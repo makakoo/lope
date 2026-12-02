@@ -1,8 +1,8 @@
 //! `lope/review.py`: Consensus review orchestration for `lope review --consensus`.
 
 use crate::findings::{
-    format_consensus_markdown, merge_findings, parse_findings, score_consensus, ConsensusFinding,
-    Finding, FindingParseResult, MergedFinding,
+    format_consensus_markdown, merge_findings, parse_findings, score_consensus, ConsensusFinding, Finding,
+    FindingParseResult, MergedFinding,
 };
 use crate::sarif;
 use lope_core::pyjson::{self, Opts};
@@ -126,10 +126,7 @@ pub fn parse_responses(
     for (name, answer, error) in raw_results {
         if let Some(err) = error {
             if !err.is_empty() {
-                errors.push(ReviewError {
-                    validator: name.clone(),
-                    error: redact_text(err).trim().to_string(),
-                });
+                errors.push(ReviewError { validator: name.clone(), error: redact_text(err).trim().to_string() });
                 continue;
             }
         }
@@ -160,8 +157,7 @@ pub fn build_consensus_report(
         })
         .collect();
 
-    let (findings, parse_results, errors) =
-        parse_responses(raw, Some(source_label.unwrap_or(target)));
+    let (findings, parse_results, errors) = parse_responses(raw, Some(source_label.unwrap_or(target)));
 
     let merged = merge_findings(&findings, similarity);
     let mut scored = score_consensus(&merged, validators);
@@ -169,10 +165,7 @@ pub fn build_consensus_report(
         scored.retain(|s| s.consensus_score >= min_consensus);
     }
 
-    let parse_methods: BTreeMap<String, String> = parse_results
-        .into_iter()
-        .map(|(k, v)| (k, v.method))
-        .collect();
+    let parse_methods: BTreeMap<String, String> = parse_results.into_iter().map(|(k, v)| (k, v.method)).collect();
 
     let raw_count = findings.len();
     let merged_count = merged.len();
@@ -195,16 +188,8 @@ pub fn build_consensus_report(
     }
 }
 
-pub fn render_report(
-    report: &ReviewReport,
-    output_format: &str,
-    include_raw: bool,
-) -> Result<String, String> {
-    let fmt = if output_format.is_empty() {
-        "text".to_string()
-    } else {
-        output_format.to_ascii_lowercase()
-    };
+pub fn render_report(report: &ReviewReport, output_format: &str, include_raw: bool) -> Result<String, String> {
+    let fmt = if output_format.is_empty() { "text".to_string() } else { output_format.to_ascii_lowercase() };
     if !SUPPORTED_FORMATS.contains(&fmt.as_str()) {
         return Err(format!(
             "Unknown output format: {output_format:?}. Choose one of: {}",
@@ -228,10 +213,7 @@ fn render_text(report: &ReviewReport, include_raw: bool) -> String {
         "Validators: {}",
         if report.validators.is_empty() { "—".to_string() } else { report.validators.join(", ") }
     ));
-    lines.push(format!(
-        "Findings: {} raw → {} merged",
-        report.raw_count, report.merged_count
-    ));
+    lines.push(format!("Findings: {} raw → {} merged", report.raw_count, report.merged_count));
     if !report.errors.is_empty() {
         lines.push(format!("Errors: {} validator(s) failed", report.errors.len()));
     }
@@ -299,10 +281,7 @@ fn render_markdown(report: &ReviewReport, include_raw: bool) -> String {
             if report.validators.is_empty() { "—".to_string() } else { report.validators.join(", ") }
         ),
         format!("- **Focus:** {}", report.focus),
-        format!(
-            "- **Findings:** {} raw → {} merged",
-            report.raw_count, report.merged_count
-        ),
+        format!("- **Findings:** {} raw → {} merged", report.raw_count, report.merged_count),
     ];
     if !report.errors.is_empty() {
         lines.push(format!("- **Errors:** {}", report.errors.len()));
@@ -361,11 +340,7 @@ fn render_markdown(report: &ReviewReport, include_raw: bool) -> String {
 }
 
 fn render_markdown_pr(report: &ReviewReport, include_raw: bool) -> String {
-    let val_list = if report.validators.is_empty() {
-        "—".to_string()
-    } else {
-        report.validators.join(", ")
-    };
+    let val_list = if report.validators.is_empty() { "—".to_string() } else { report.validators.join(", ") };
 
     if report.fallback {
         let head = format!(
@@ -408,19 +383,11 @@ fn render_markdown_pr(report: &ReviewReport, include_raw: bool) -> String {
                     }
                 }
             }
-            let location_cell = if location.is_empty() {
-                "—".to_string()
-            } else {
-                format!("`{location}`")
-            };
+            let location_cell = if location.is_empty() { "—".to_string() } else { format!("`{location}`") };
             let redacted_msg = redact_text(&f.message).replace('|', r"\|");
             let first_line = redacted_msg.lines().next().unwrap_or("");
             let issue: String = first_line.chars().take(120).collect();
-            let detected_by = if f.detected_by.is_empty() {
-                "—".to_string()
-            } else {
-                f.detected_by.join(", ")
-            };
+            let detected_by = if f.detected_by.is_empty() { "—".to_string() } else { f.detected_by.join(", ") };
             lines.push(format!(
                 "| {} | {} | {} | {:.2} ({}/{}) | {} |",
                 f.severity.to_ascii_uppercase(),

@@ -24,16 +24,8 @@ pub fn is_flag_error(stderr: &str) -> bool {
     pats.iter().any(|rx| is_match(rx, &head))
 }
 
-pub fn infra_error(
-    validator_name: &str,
-    error_msg: &str,
-    duration: f64,
-) -> ValidatorResult {
-    let flag_error_hint = if is_flag_error(error_msg) {
-        error_msg.chars().take(2000).collect()
-    } else {
-        String::new()
-    };
+pub fn infra_error(validator_name: &str, error_msg: &str, duration: f64) -> ValidatorResult {
+    let flag_error_hint = if is_flag_error(error_msg) { error_msg.chars().take(2000).collect() } else { String::new() };
     ValidatorResult {
         validator_name: validator_name.to_string(),
         verdict: PhaseVerdict::new(VerdictStatus::InfraError, error_msg, duration, validator_name),

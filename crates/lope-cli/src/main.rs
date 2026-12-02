@@ -30,10 +30,7 @@ fn guard_mutator_delegation(args: &[OsString], reason: DelegateReason) -> Option
     let path = config::default_path();
     if is_import {
         if !config::is_legacy_starter_file(&path) {
-            eprintln!(
-                "ERROR: config at {} is not a recognized legacy SleepBanana starter.",
-                path.display()
-            );
+            eprintln!("ERROR: config at {} is not a recognized legacy SleepBanana starter.", path.display());
             return Some(1);
         }
         return None;

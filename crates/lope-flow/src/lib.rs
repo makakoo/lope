@@ -11,9 +11,8 @@ pub mod validate;
 
 pub use dot::{load_flow_graph, parse_dot};
 pub use model::{
-    edge_matches, normalize_kind, outcome_instructions, parse_outcome_block, verdict_to_outcome,
-    Blackboard, FlowConfigError, FlowContext, FlowEdge, FlowGraph, FlowNode, NodeKind,
-    NodeResult,
+    edge_matches, normalize_kind, outcome_instructions, parse_outcome_block, verdict_to_outcome, Blackboard,
+    FlowConfigError, FlowContext, FlowEdge, FlowGraph, FlowNode, NodeKind, NodeResult,
 };
 pub use render::{has_dot, render_file, to_canonical_dot};
 pub use report::{flow_report_to_execution_report, write_flow_run, FlowReport};

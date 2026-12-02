@@ -854,14 +854,8 @@ fn cw62_review_2_native_mutators_never_delegate_before_safety_check_and_refuse_n
 fn cw62_review_4_reads_stay_lenient_writes_are_strict() {
     let sb = Sandbox::new();
     let invoked = sb.lope_home.join("invoked.log");
-    sb.install_script(
-        "codex",
-        &format!("#!/bin/sh\necho codex >> \"{}\"\necho codex-answer\n", invoked.display()),
-    );
-    sb.install_script(
-        "claude",
-        &format!("#!/bin/sh\necho claude >> \"{}\"\necho claude-answer\n", invoked.display()),
-    );
+    sb.install_script("codex", &format!("#!/bin/sh\necho codex >> \"{}\"\necho codex-answer\n", invoked.display()));
+    sb.install_script("claude", &format!("#!/bin/sh\necho claude >> \"{}\"\necho claude-answer\n", invoked.display()));
 
     let raw = br#"{"version":1,"validators":["codex"],"primary":"codex","learned_adapters":{"unused":{"argv_template":"oops"}}}"#;
     sb.write_config_bytes(raw);
@@ -913,7 +907,8 @@ fn cw62_review_5_malformed_providers_rejected_by_write_guard_and_list_json() {
 #[test]
 fn cw62_review_7_legacy_import_rejects_duplicate_keys() {
     let sb = Sandbox::new();
-    let dup = br#"{"primary":"codex","validators":["codex","gemini"],"validators":["codex"],"parallel":true,"timeout":900}"#;
+    let dup =
+        br#"{"primary":"codex","validators":["codex","gemini"],"validators":["codex"],"parallel":true,"timeout":900}"#;
     sb.write_config_bytes(dup);
 
     let lj = sb.cmd(&["team", "list", "--json"], &[]);
@@ -934,10 +929,8 @@ fn cw62_review_8_disabled_custom_provider_shadowing_auto_cli_not_reinvoked() {
     let invoked = sb.lope_home.join("invoked.log");
     // `ollama` is the ONLY discoverable CLI on PATH.
     sb.install_stub("ollama", &invoked);
-    let custom_echo = sb.install_script(
-        "custom-echo",
-        &format!("#!/bin/sh\necho custom-ran >> \"{}\"\necho hi\n", invoked.display()),
-    );
+    let custom_echo = sb
+        .install_script("custom-echo", &format!("#!/bin/sh\necho custom-ran >> \"{}\"\necho hi\n", invoked.display()));
     let custom_cmd = format!("{} {{prompt}}", custom_echo.display());
 
     assert!(sb.cmd(&["team", "add", "ollama", "--cmd", &custom_cmd], &[]).status.success());
@@ -951,10 +944,8 @@ fn cw62_review_8_disabled_custom_provider_shadowing_auto_cli_not_reinvoked() {
     let sb2 = Sandbox::new();
     let invoked2 = sb2.lope_home.join("invoked.log");
     sb2.install_stub("ollama", &invoked2);
-    let custom_echo2 = sb2.install_script(
-        "custom-echo",
-        &format!("#!/bin/sh\necho custom-ran >> \"{}\"\necho hi\n", invoked2.display()),
-    );
+    let custom_echo2 = sb2
+        .install_script("custom-echo", &format!("#!/bin/sh\necho custom-ran >> \"{}\"\necho hi\n", invoked2.display()));
     let custom_cmd2 = format!("{} {{prompt}}", custom_echo2.display());
     assert!(sb2.cmd(&["team", "add", "ollama", "--cmd", &custom_cmd2, "--disabled"], &[]).status.success());
     let ask2 = sb2.cmd(&["ask", "hello"], &[]);
@@ -971,7 +962,11 @@ fn cw62_review_9_json_path_available_uses_custom_command_over_auto_id() {
     let cmd_str = format!("{} {{prompt}}", custom_bin.display());
 
     let add_sub = sb.cmd(&["team", "add", "ollama", "--cmd", &cmd_str], &[]);
-    assert!(add_sub.status.success(), "add custom ollama subprocess failed: {}", String::from_utf8_lossy(&add_sub.stderr));
+    assert!(
+        add_sub.status.success(),
+        "add custom ollama subprocess failed: {}",
+        String::from_utf8_lossy(&add_sub.stderr)
+    );
 
     let lj = sb.cmd(&["team", "list", "--json"], &[]);
     assert!(lj.status.success());
@@ -983,16 +978,7 @@ fn cw62_review_9_json_path_available_uses_custom_command_over_auto_id() {
 
     // Custom HTTP provider shadowing auto ID `ollama` must report `pathAvailable: null`.
     let add_http = sb.cmd(
-        &[
-            "team",
-            "add",
-            "ollama",
-            "--url",
-            "http://127.0.0.1:1/v1/chat/completions",
-            "--model",
-            "m",
-            "--force",
-        ],
+        &["team", "add", "ollama", "--url", "http://127.0.0.1:1/v1/chat/completions", "--model", "m", "--force"],
         &[],
     );
     assert!(add_http.status.success(), "add custom ollama http failed: {}", String::from_utf8_lossy(&add_http.stderr));
@@ -1003,7 +989,10 @@ fn cw62_review_9_json_path_available_uses_custom_command_over_auto_id() {
     let row2 = j2["active"].as_array().unwrap().iter().find(|m| m["id"] == "ollama").unwrap();
     assert_eq!(row2["source"], "custom");
     assert_eq!(row2["providerType"], "http");
-    assert!(row2["pathAvailable"].is_null(), "custom HTTP provider shadowing ollama must have null pathAvailable: {row2}");
+    assert!(
+        row2["pathAvailable"].is_null(),
+        "custom HTTP provider shadowing ollama must have null pathAvailable: {row2}"
+    );
     assert!(!log_path.exists());
 }
 

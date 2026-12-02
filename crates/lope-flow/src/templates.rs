@@ -128,9 +128,6 @@ pub fn get_template(name: &str) -> Result<&'static str, String> {
         "consensus" => Ok(CONSENSUS),
         "judge-loop" => Ok(JUDGE_LOOP),
         "review-gate" => Ok(REVIEW_GATE),
-        _ => Err(format!(
-            "unknown template {name:?}; available: {}",
-            template_names().join(", ")
-        )),
+        _ => Err(format!("unknown template {name:?}; available: {}", template_names().join(", "))),
     }
 }

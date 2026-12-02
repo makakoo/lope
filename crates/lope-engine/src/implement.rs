@@ -37,13 +37,7 @@ pub fn parse_csv_names(raw: Option<&str>) -> Vec<String> {
     let Some(s) = raw else {
         return Vec::new();
     };
-    unique_ordered(
-        s.replace('\n', ",")
-            .split(',')
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .map(str::to_string),
-    )
+    unique_ordered(s.replace('\n', ",").split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_string))
 }
 
 pub fn parse_selection(raw: &str, available: &[String]) -> Vec<String> {
@@ -76,34 +70,15 @@ pub fn parse_selection(raw: &str, available: &[String]) -> Vec<String> {
 }
 
 pub fn default_escalation_names(available: &[String], primary: &str) -> Vec<String> {
-    available
-        .iter()
-        .filter(|n| n.as_str() != primary)
-        .take(2)
-        .cloned()
-        .collect()
+    available.iter().filter(|n| n.as_str() != primary).take(2).cloned().collect()
 }
 
-fn validate_names(
-    label: &str,
-    selected: Vec<String>,
-    available: &[String],
-) -> Result<Vec<String>, String> {
-    let missing: Vec<&str> = selected
-        .iter()
-        .filter(|n| !available.iter().any(|a| a == *n))
-        .map(String::as_str)
-        .collect();
+fn validate_names(label: &str, selected: Vec<String>, available: &[String]) -> Result<Vec<String>, String> {
+    let missing: Vec<&str> =
+        selected.iter().filter(|n| !available.iter().any(|a| a == *n)).map(String::as_str).collect();
     if !missing.is_empty() {
-        let avail_str = if available.is_empty() {
-            "(none)".to_string()
-        } else {
-            available.join(", ")
-        };
-        return Err(format!(
-            "Unknown {label}: {}. Available: {avail_str}",
-            missing.join(", ")
-        ));
+        let avail_str = if available.is_empty() { "(none)".to_string() } else { available.join(", ") };
+        return Err(format!("Unknown {label}: {}. Available: {avail_str}", missing.join(", ")));
     }
     Ok(selected)
 }
@@ -118,18 +93,10 @@ fn prompt_for_names_with_io<R: BufRead, W: Write>(
 ) -> Result<Vec<String>, String> {
     let _ = writeln!(writer, "\nSelect {label} agents:");
     for (idx, name) in available.iter().enumerate() {
-        let marker = if default.iter().any(|d| d == name) {
-            "  (default)"
-        } else {
-            ""
-        };
+        let marker = if default.iter().any(|d| d == name) { "  (default)" } else { "" };
         let _ = writeln!(writer, "  [{}] {name}{marker}", idx + 1);
     }
-    let default_str = if default.is_empty() {
-        "(none)".to_string()
-    } else {
-        default.join(", ")
-    };
+    let default_str = if default.is_empty() { "(none)".to_string() } else { default.join(", ") };
     let _ = writeln!(writer, "Default: {default_str}");
     let _ = write!(writer, "> ");
     let _ = writer.flush();
@@ -140,11 +107,7 @@ fn prompt_for_names_with_io<R: BufRead, W: Write>(
         Err(e) => return Err(format!("failed reading {validate_label}: {e}")),
     }
     let parsed = parse_selection(&line, available);
-    let chosen = if parsed.is_empty() {
-        default.to_vec()
-    } else {
-        parsed
-    };
+    let chosen = if parsed.is_empty() { default.to_vec() } else { parsed };
     validate_names(validate_label, chosen, available)
 }
 
@@ -191,14 +154,7 @@ pub fn resolve_implement_roster_interactive_with_io<R: BufRead, W: Write>(
     let esc_parsed = parse_csv_names(escalations);
     let escs = if esc_parsed.is_empty() {
         if interactive {
-            prompt_for_names_with_io(
-                "escalation",
-                "escalation agents",
-                available,
-                &escalation_default,
-                reader,
-                writer,
-            )?
+            prompt_for_names_with_io("escalation", "escalation agents", available, &escalation_default, reader, writer)?
         } else {
             return Err(format!(
                 "lope implement needs --escalate-to in non-interactive mode. Available: {}",
@@ -209,17 +165,9 @@ pub fn resolve_implement_roster_interactive_with_io<R: BufRead, W: Write>(
         validate_names("escalation agents", esc_parsed, available)?
     };
 
-    let primary = impls
-        .first()
-        .cloned()
-        .ok_or_else(|| "No implementation agent selected".to_string())?;
+    let primary = impls.first().cloned().ok_or_else(|| "No implementation agent selected".to_string())?;
     let validators = unique_ordered(escs.iter().cloned().chain(impls.iter().cloned()));
-    Ok(ImplementRoster {
-        implementers: impls,
-        escalations: escs,
-        validators,
-        primary,
-    })
+    Ok(ImplementRoster { implementers: impls, escalations: escs, validators, primary })
 }
 
 pub fn resolve_implement_roster_interactive(
@@ -270,43 +218,21 @@ pub fn apply_phase_filter(doc: &SprintDoc, phase_arg: Option<&str>) -> Result<Sp
             continue;
         }
         if let Some((a, b)) = token.split_once('-') {
-            let start: usize = a
-                .trim()
-                .parse()
-                .map_err(|_| format!("invalid phase range `{token}`"))?;
-            let end: usize = b
-                .trim()
-                .parse()
-                .map_err(|_| format!("invalid phase range `{token}`"))?;
+            let start: usize = a.trim().parse().map_err(|_| format!("invalid phase range `{token}`"))?;
+            let end: usize = b.trim().parse().map_err(|_| format!("invalid phase range `{token}`"))?;
             for idx in start..=end {
                 wanted.insert(idx);
             }
         } else {
-            let idx: usize = token
-                .parse()
-                .map_err(|_| format!("invalid phase index `{token}`"))?;
+            let idx: usize = token.parse().map_err(|_| format!("invalid phase index `{token}`"))?;
             wanted.insert(idx);
         }
     }
-    let filtered: Vec<Phase> = doc
-        .phases
-        .iter()
-        .filter(|p| wanted.contains(&p.index))
-        .cloned()
-        .collect();
+    let filtered: Vec<Phase> = doc.phases.iter().filter(|p| wanted.contains(&p.index)).cloned().collect();
     if filtered.is_empty() {
         if raw.chars().all(|c| c.is_ascii_digit()) {
-            let avail = doc
-                .phases
-                .iter()
-                .map(|p| p.index.to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let avail_str = if avail.is_empty() {
-                "none".to_string()
-            } else {
-                avail
-            };
+            let avail = doc.phases.iter().map(|p| p.index.to_string()).collect::<Vec<_>>().join(", ");
+            let avail_str = if avail.is_empty() { "none".to_string() } else { avail };
             return Err(format!("Phase {raw} not found. Available phases: {avail_str}"));
         }
         return Err(format!("no phases matched filter `{raw}`"));
@@ -397,11 +323,7 @@ pub fn render_dry_run(doc: &SprintDoc, roster: &ImplementRoster) -> String {
     let phases = if doc.phases.is_empty() {
         "none".to_string()
     } else {
-        doc.phases
-            .iter()
-            .map(|p| p.index.to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
+        doc.phases.iter().map(|p| p.index.to_string()).collect::<Vec<_>>().join(", ")
     };
     [
         format!("Lope implement dry-run: {}", doc.title),
@@ -416,11 +338,7 @@ pub fn render_dry_run(doc: &SprintDoc, roster: &ImplementRoster) -> String {
 }
 
 pub fn workspace_snapshot(cwd: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .args(["status", "--porcelain"])
-        .current_dir(cwd)
-        .output()
-        .ok()?;
+    let out = Command::new("git").args(["status", "--porcelain"]).current_dir(cwd).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -435,15 +353,7 @@ pub fn invoke_writer_failover(
     ctx: Option<&Context>,
 ) -> ImplementationResult {
     let mut healer = crate::healer::SelfHealer::new();
-    invoke_writer_failover_with_reviewers(
-        writers,
-        writers,
-        &mut healer,
-        prompt,
-        timeout,
-        phase_index,
-        ctx,
-    )
+    invoke_writer_failover_with_reviewers(writers, writers, &mut healer, prompt, timeout, phase_index, ctx)
 }
 
 pub fn invoke_writer_failover_with_reviewers(
@@ -488,13 +398,7 @@ pub fn invoke_writer_failover_with_reviewers(
             continue;
         }
         let t0 = Instant::now();
-        match invoke_generate(
-            w.as_ref(),
-            prompt,
-            timeout,
-            writer_ctx.as_ref(),
-            Some("implement_write"),
-        ) {
+        match invoke_generate(w.as_ref(), prompt, timeout, writer_ctx.as_ref(), Some("implement_write")) {
             Ok(out) => return finish_ok(out, t0.elapsed().as_secs_f64(), w.name().to_string()),
             Err(e) => {
                 let err_msg = e.to_string();
@@ -513,11 +417,7 @@ pub fn invoke_writer_failover_with_reviewers(
                             writer_ctx.as_ref(),
                             Some("implement_write"),
                         ) {
-                            return finish_ok(
-                                out,
-                                t0.elapsed().as_secs_f64(),
-                                w.name().to_string(),
-                            );
+                            return finish_ok(out, t0.elapsed().as_secs_f64(), w.name().to_string());
                         }
                     }
                 }
@@ -553,15 +453,7 @@ pub fn run_implement(
     let mut healer = crate::healer::SelfHealer::new();
     let mut impl_fn = |phase: &Phase, fix_context: Option<&PhaseVerdict>| -> ImplementationResult {
         let prompt = build_swarm_prompt(phase, &doc_snapshot, roster, fix_context);
-        invoke_writer_failover_with_reviewers(
-            writers,
-            &reviewers,
-            &mut healer,
-            &prompt,
-            timeout,
-            phase.index,
-            ctx,
-        )
+        invoke_writer_failover_with_reviewers(writers, &reviewers, &mut healer, &prompt, timeout, phase.index, ctx)
     };
     executor.run(doc, &mut impl_fn, gate_runner, ctx, on_event)
 }
@@ -577,14 +469,7 @@ mod tests {
 
     fn test_context(implementation: bool) -> Context {
         Context {
-            budget: Arc::new(RunBudget::new(
-                "implement",
-                None,
-                false,
-                16,
-                100_000_000,
-                100_000_000,
-            )),
+            budget: Arc::new(RunBudget::new("implement", None, false, 16, 100_000_000, 100_000_000)),
             mode: "implement".into(),
             stage: "provider".into(),
             validator: String::new(),
@@ -606,10 +491,7 @@ mod tests {
 
     impl SpyValidator {
         fn new(name: &str) -> Self {
-            Self {
-                name: name.to_string(),
-                ..Default::default()
-            }
+            Self { name: name.to_string(), ..Default::default() }
         }
     }
 
@@ -624,10 +506,7 @@ mod tests {
             "mock"
         }
         fn validate(&self, _prompt: &str, _timeout: f64, ctx: Option<&Context>) -> ValidatorResult {
-            self.val_impl_flags
-                .lock()
-                .unwrap()
-                .push(ctx.is_some_and(|c| c.implementation));
+            self.val_impl_flags.lock().unwrap().push(ctx.is_some_and(|c| c.implementation));
             ValidatorResult {
                 validator_name: self.name.clone(),
                 verdict: PhaseVerdict::new(VerdictStatus::Pass, "ok", 0.0, &self.name),
@@ -641,12 +520,7 @@ mod tests {
                 parse_error_category: None,
             }
         }
-        fn generate(
-            &self,
-            _prompt: &str,
-            _timeout: f64,
-            ctx: Option<&Context>,
-        ) -> Result<String, ProviderError> {
+        fn generate(&self, _prompt: &str, _timeout: f64, ctx: Option<&Context>) -> Result<String, ProviderError> {
             let is_impl = ctx.is_some_and(|c| c.implementation);
             if is_impl {
                 self.gen_impl_flags.lock().unwrap().push(true);
@@ -669,60 +543,31 @@ mod tests {
         let err = apply_phase_filter(&doc, Some("99")).unwrap_err();
         assert!(err.contains("Phase 99 not found"));
 
-        let avail = vec![
-            "pi".to_string(),
-            "claude".to_string(),
-            "opencode".to_string(),
-            "antigravity".to_string(),
-        ];
-        let roster =
-            resolve_implement_roster(Some("pi,antigravity"), Some("claude,opencode"), &avail)
-                .unwrap();
+        let avail = vec!["pi".to_string(), "claude".to_string(), "opencode".to_string(), "antigravity".to_string()];
+        let roster = resolve_implement_roster(Some("pi,antigravity"), Some("claude,opencode"), &avail).unwrap();
         assert_eq!(roster.implementers, vec!["pi", "antigravity"]);
         assert_eq!(roster.escalations, vec!["claude", "opencode"]);
         assert_eq!(roster.primary, "pi");
-        assert_eq!(
-            roster.validators,
-            vec!["claude", "opencode", "pi", "antigravity"]
-        );
+        assert_eq!(roster.validators, vec!["claude", "opencode", "pi", "antigravity"]);
     }
 
     #[test]
     fn interactive_roster_defaults_and_numeric_indices() {
-        let avail = vec![
-            "pi".to_string(),
-            "claude".to_string(),
-            "opencode".to_string(),
-            "antigravity".to_string(),
-        ];
+        let avail = vec!["pi".to_string(), "claude".to_string(), "opencode".to_string(), "antigravity".to_string()];
         let mut out = Vec::new();
         let mut r1 = Cursor::new(b"\n\n");
-        let defaults = resolve_implement_roster_interactive_with_io(
-            None,
-            None,
-            &avail,
-            Some("pi"),
-            true,
-            &mut r1,
-            &mut out,
-        )
-        .unwrap();
+        let defaults =
+            resolve_implement_roster_interactive_with_io(None, None, &avail, Some("pi"), true, &mut r1, &mut out)
+                .unwrap();
         assert_eq!(defaults.implementers, vec!["pi"]);
         assert_eq!(defaults.escalations, vec!["claude", "opencode"]);
         assert_eq!(defaults.primary, "pi");
 
         out.clear();
         let mut r2 = Cursor::new(b"1\n2\n");
-        let numeric = resolve_implement_roster_interactive_with_io(
-            None,
-            None,
-            &avail[..3],
-            Some("pi"),
-            true,
-            &mut r2,
-            &mut out,
-        )
-        .unwrap();
+        let numeric =
+            resolve_implement_roster_interactive_with_io(None, None, &avail[..3], Some("pi"), true, &mut r2, &mut out)
+                .unwrap();
         assert_eq!(numeric.implementers, vec!["pi"]);
         assert_eq!(numeric.escalations, vec!["claude"]);
     }
@@ -780,18 +625,8 @@ mod tests {
             warnings: vec![],
         };
         let ctx = test_context(false);
-        let report = run_implement(
-            &mut doc,
-            &roster,
-            &[writer.clone()],
-            pool,
-            1,
-            30.0,
-            None,
-            Some(&ctx),
-            None,
-        )
-        .expect("run_implement succeeds");
+        let report = run_implement(&mut doc, &roster, &[writer.clone()], pool, 1, 30.0, None, Some(&ctx), None)
+            .expect("run_implement succeeds");
         assert!(report.ok);
         assert_eq!(*writer.gen_impl_flags.lock().unwrap(), vec![true]);
         let val_flags = reviewer.val_impl_flags.lock().unwrap().clone();

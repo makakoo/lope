@@ -29,26 +29,15 @@ pub fn validate_graph(graph: &FlowGraph) -> Result<Vec<String>, FlowConfigError>
         }
     }
     if !errors.is_empty() {
-        return Err(FlowConfigError(format!(
-            "invalid flow graph:\n  - {}",
-            errors.join("\n  - ")
-        )));
+        return Err(FlowConfigError(format!("invalid flow graph:\n  - {}", errors.join("\n  - "))));
     }
 
-    let starts: Vec<_> = graph
-        .ordered_nodes()
-        .into_iter()
-        .filter(|n| n.kind == NodeKind::Start)
-        .collect();
+    let starts: Vec<_> = graph.ordered_nodes().into_iter().filter(|n| n.kind == NodeKind::Start).collect();
     if starts.is_empty() {
         errors.push("no start node (add a node with type=\"start\")".to_string());
     } else if starts.len() > 1 {
         let names: Vec<_> = starts.iter().map(|n| n.id.as_str()).collect();
-        errors.push(format!(
-            "{} start nodes ({}); exactly one is required",
-            starts.len(),
-            names.join(", ")
-        ));
+        errors.push(format!("{} start nodes ({}); exactly one is required", starts.len(), names.join(", ")));
     }
 
     let exits = graph.exits();
@@ -57,16 +46,10 @@ pub fn validate_graph(graph: &FlowGraph) -> Result<Vec<String>, FlowConfigError>
     }
 
     for node in graph.ordered_nodes() {
-        if matches!(node.kind, NodeKind::Agent | NodeKind::Judge) && node.prompt().trim().is_empty()
-        {
-            errors.push(format!(
-                "node {:?} (type={}) needs a prompt=",
-                node.id,
-                node.kind.as_str()
-            ));
+        if matches!(node.kind, NodeKind::Agent | NodeKind::Judge) && node.prompt().trim().is_empty() {
+            errors.push(format!("node {:?} (type={}) needs a prompt=", node.id, node.kind.as_str()));
         }
-        if node.kind == NodeKind::Script && node.attr("cmd").is_none() && node.attr("gate").is_none()
-        {
+        if node.kind == NodeKind::Script && node.attr("cmd").is_none() && node.attr("gate").is_none() {
             errors.push(format!("script node {:?} needs cmd= or gate=", node.id));
         }
         let raw_retry = node.int_attr("retry", 0)?;
@@ -86,10 +69,7 @@ pub fn validate_graph(graph: &FlowGraph) -> Result<Vec<String>, FlowConfigError>
                 warnings.push(format!("node {:?} is unreachable from start", node.id));
             }
             if node.kind != NodeKind::Exit && graph.edges_from(&node.id).is_empty() {
-                errors.push(format!(
-                    "node {:?} is a dead end (no outgoing edge and not an exit)",
-                    node.id
-                ));
+                errors.push(format!("node {:?} is a dead end (no outgoing edge and not an exit)", node.id));
             }
         }
         if !exits.iter().any(|e| reachable.contains(&e.id)) {
@@ -99,13 +79,8 @@ pub fn validate_graph(graph: &FlowGraph) -> Result<Vec<String>, FlowConfigError>
 
     if errors.is_empty() {
         for cycle in find_cycles(graph) {
-            let graph_capped = graph
-                .graph_attrs
-                .get("max_node_visits")
-                .is_some_and(|s| !s.is_empty());
-            let node_capped = cycle
-                .iter()
-                .any(|nid| graph.nodes[nid].attrs.contains_key("max_visits"));
+            let graph_capped = graph.graph_attrs.get("max_node_visits").is_some_and(|s| !s.is_empty());
+            let node_capped = cycle.iter().any(|nid| graph.nodes[nid].attrs.contains_key("max_visits"));
             if !(graph_capped || node_capped) {
                 let mut loop_disp = cycle.clone();
                 loop_disp.push(cycle[0].clone());
@@ -118,23 +93,14 @@ pub fn validate_graph(graph: &FlowGraph) -> Result<Vec<String>, FlowConfigError>
     }
 
     if !errors.is_empty() {
-        return Err(FlowConfigError(format!(
-            "invalid flow graph:\n  - {}",
-            errors.join("\n  - ")
-        )));
+        return Err(FlowConfigError(format!("invalid flow graph:\n  - {}", errors.join("\n  - "))));
     }
     Ok(warnings)
 }
 
-pub fn forecast_graph(
-    graph: &FlowGraph,
-    validators: &[Arc<dyn Validator>],
-    cfg: &LopeCfg,
-) -> Value {
+pub fn forecast_graph(graph: &FlowGraph, validators: &[Arc<dyn Validator>], cfg: &LopeCfg) -> Value {
     let validator_count = validators.len().max(1);
-    let max_node_visits = graph
-        .max_node_visits()
-        .unwrap_or_else(|_| (8 * graph.nodes.len()).max(50));
+    let max_node_visits = graph.max_node_visits().unwrap_or_else(|_| (8 * graph.nodes.len()).max(50));
     let theoretical_calls = max_node_visits * validator_count;
     let configured_call_limit = cfg.max_calls.as_u64().unwrap_or(96).max(1) as usize;
     let graph_call_limit = graph.max_model_calls().ok().flatten();
@@ -160,9 +126,8 @@ pub fn forecast_graph(
     }
     if let Some(rt) = run_timeout {
         if theoretical_wall > rt {
-            warnings.push(format!(
-                "theoretical graph path wall ceiling {theoretical_wall}s exceeds run deadline {rt}s"
-            ));
+            warnings
+                .push(format!("theoretical graph path wall ceiling {theoretical_wall}s exceeds run deadline {rt}s"));
         }
     }
 

@@ -42,10 +42,7 @@ impl Stylesheet {
                 }
             }
             if !selector.is_empty() && !props.is_empty() {
-                rules.push(StyleRule {
-                    selector: selector.to_string(),
-                    props,
-                });
+                rules.push(StyleRule { selector: selector.to_string(), props });
             }
         }
         Self { rules }
@@ -59,11 +56,8 @@ impl Stylesheet {
             }
         }
         if let Some(cls) = node.node_class() {
-            let wanted: HashSet<String> = cls
-                .split_whitespace()
-                .filter(|c| !c.is_empty())
-                .map(|c| format!(".{c}"))
-                .collect();
+            let wanted: HashSet<String> =
+                cls.split_whitespace().filter(|c| !c.is_empty()).map(|c| format!(".{c}")).collect();
             for r in &self.rules {
                 if wanted.contains(&r.selector) {
                     out.extend(r.props.clone());
@@ -92,10 +86,8 @@ impl Stylesheet {
                 if let Some(raw) = r.props.get(key) {
                     for name in split_names(Some(raw.as_str())) {
                         if !known_set.contains(name.as_str()) {
-                            warnings.push(format!(
-                                "stylesheet {} {key}: {name:?} is not a known validator",
-                                r.selector
-                            ));
+                            warnings
+                                .push(format!("stylesheet {} {key}: {name:?} is not a known validator", r.selector));
                         }
                     }
                 }
@@ -115,10 +107,5 @@ pub fn parse_stylesheet(text: &str) -> Option<Stylesheet> {
 }
 
 pub fn split_names(raw: Option<&str>) -> Vec<String> {
-    raw.unwrap_or("")
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .collect()
+    raw.unwrap_or("").split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()
 }

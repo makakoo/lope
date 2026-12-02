@@ -20,14 +20,14 @@ pub struct SemanticUnit {
 }
 
 impl SemanticUnit {
-    pub fn new(label: impl Into<String>, content: impl Into<String>, start_line: usize, end_line: usize, kind: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            content: content.into(),
-            start_line,
-            end_line,
-            kind: kind.into(),
-        }
+    pub fn new(
+        label: impl Into<String>,
+        content: impl Into<String>,
+        start_line: usize,
+        end_line: usize,
+        kind: impl Into<String>,
+    ) -> Self {
+        Self { label: label.into(), content: content.into(), start_line, end_line, kind: kind.into() }
     }
 }
 
@@ -149,20 +149,12 @@ fn line_end(start_line: usize, text: &str) -> usize {
     start_line + count.max(1) - 1
 }
 
-fn units_from_boundaries(
-    text: &str,
-    boundaries: &[usize],
-    label: &str,
-    kind: &str,
-) -> Vec<SemanticUnit> {
+fn units_from_boundaries(text: &str, boundaries: &[usize], label: &str, kind: &str) -> Vec<SemanticUnit> {
     let lines = keepends_lines(text);
     if lines.is_empty() {
         return vec![SemanticUnit::new(label, "", 1, 1, kind)];
     }
-    let mut starts_set: HashSet<usize> = boundaries
-        .iter()
-        .map(|&v| v.max(1).min(lines.len()))
-        .collect();
+    let mut starts_set: HashSet<usize> = boundaries.iter().map(|&v| v.max(1).min(lines.len())).collect();
     starts_set.insert(1);
     let mut starts: Vec<usize> = starts_set.into_iter().collect();
     starts.sort_unstable();
@@ -341,11 +333,7 @@ fn explode_units(units: &[SemanticUnit], max_bytes: usize) -> Vec<SemanticUnit> 
     out
 }
 
-pub fn pack_units(
-    units: &[SemanticUnit],
-    max_bytes: usize,
-    overlap_lines: usize,
-) -> Vec<RequestChunk> {
+pub fn pack_units(units: &[SemanticUnit], max_bytes: usize, overlap_lines: usize) -> Vec<RequestChunk> {
     let max_bytes = max_bytes.max(4);
     let exploded = explode_units(units, max_bytes);
     let mut groups: Vec<Vec<SemanticUnit>> = Vec::new();
@@ -374,11 +362,7 @@ pub fn pack_units(
             }
         }
         let first_kind = &group[0].kind;
-        let kind = if group.iter().all(|u| &u.kind == first_kind) {
-            first_kind.clone()
-        } else {
-            "mixed".to_string()
-        };
+        let kind = if group.iter().all(|u| &u.kind == first_kind) { first_kind.clone() } else { "mixed".to_string() };
         chunks.push(RequestChunk {
             index: chunks.len(),
             content,
@@ -536,7 +520,8 @@ pub fn plan_request_full(
         reason = format!("{mode} cannot losslessly shape {} bytes into a direct request", prof.utf8_bytes);
         mitigation = "provide a smaller evidence brief or explicitly reduce the source context".into();
     } else {
-        let effective_chunk_bytes = DEFAULT_CHUNK_BYTES.min(direct_limit.saturating_sub(PROMPT_WRAPPER_RESERVE_BYTES).max(4));
+        let effective_chunk_bytes =
+            DEFAULT_CHUNK_BYTES.min(direct_limit.saturating_sub(PROMPT_WRAPPER_RESERVE_BYTES).max(4));
         let semantic = match units {
             Some(u) => u.to_vec(),
             None => semantic_units(text, source_label, kind),
@@ -546,11 +531,8 @@ pub fn plan_request_full(
         let eff_extra = chunk_extra_calls.unwrap_or(extra_calls);
         required_calls = required_chunks * n + eff_extra;
         planned_calls = required_calls;
-        forecast_input = chunks
-            .iter()
-            .map(|c| c.profile().utf8_bytes + PROMPT_WRAPPER_RESERVE_BYTES)
-            .sum::<usize>()
-            * n;
+        forecast_input =
+            chunks.iter().map(|c| c.profile().utf8_bytes + PROMPT_WRAPPER_RESERVE_BYTES).sum::<usize>() * n;
         nominal = required_chunks as f64 * (if parallel { per_call_timeout } else { per_call_timeout * n as f64 })
             + eff_extra as f64 * per_call_timeout;
         action = "chunk".into();

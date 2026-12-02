@@ -12,10 +12,7 @@ pub fn journal_path() -> PathBuf {
 }
 
 pub fn append_event(event: &str, payload: Vec<(&str, Value)>) {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let mut map = Map::new();
     map.insert("timestamp".to_string(), serde_json::json!(ts));
     map.insert("event".to_string(), Value::String(event.to_string()));

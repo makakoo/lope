@@ -3,12 +3,8 @@
 //! - Port of `tests/test_http_deadline.py` (with 0 child processes spawned)
 //! - Port of `tests/test_makakoo_adapter.py`
 
-use lope_providers::builtin::{
-    enumerate_registered_adapters_in, hydrate_makakoo_result, MakakooAdapter,
-};
-use lope_providers::curl::{
-    curl_to_provider_entry, parse_curl, suggest_env_name, ParsedCurl,
-};
+use lope_providers::builtin::{enumerate_registered_adapters_in, hydrate_makakoo_result, MakakooAdapter};
+use lope_providers::curl::{curl_to_provider_entry, parse_curl, suggest_env_name, ParsedCurl};
 use lope_providers::generic::{validate_provider_config, Http, Validator};
 use lope_providers::models::VerdictStatus;
 use serde_json::json;
@@ -29,28 +25,22 @@ fn curl_basic_post_with_headers_and_data() {
     let parsed = parse_curl(curl).unwrap();
     assert_eq!(parsed.url, "https://api.openai.com/v1/chat/completions");
     assert_eq!(parsed.method, "POST");
-    assert!(parsed
-        .headers
-        .contains(&("Authorization".into(), "Bearer ${OPENAI_API_KEY}".into())));
-    assert!(parsed
-        .headers
-        .contains(&("Content-Type".into(), "application/json".into())));
-    let data: serde_json::Value =
-        serde_json::from_str(parsed.data.as_deref().unwrap()).unwrap();
+    assert!(parsed.headers.contains(&("Authorization".into(), "Bearer ${OPENAI_API_KEY}".into())));
+    assert!(parsed.headers.contains(&("Content-Type".into(), "application/json".into())));
+    let data: serde_json::Value = serde_json::from_str(parsed.data.as_deref().unwrap()).unwrap();
     assert_eq!(data["model"], "gpt-4");
 }
 
 #[test]
 fn curl_line_continuation_and_variants() {
-    let curl = "curl https://api.example.com/v1 \\\n            -H 'X-Auth: ${KEY}' \\\n            -d '{\"prompt\":\"hi\"}'";
+    let curl =
+        "curl https://api.example.com/v1 \\\n            -H 'X-Auth: ${KEY}' \\\n            -d '{\"prompt\":\"hi\"}'";
     let parsed = parse_curl(curl).unwrap();
     assert_eq!(parsed.url, "https://api.example.com/v1");
     assert!(parsed.headers.contains(&("X-Auth".into(), "${KEY}".into())));
 
     for flag in ["-d", "--data", "--data-raw", "--data-ascii"] {
-        let c = format!(
-            "curl https://api.example.com -H 'A: ${{K}}' {flag} '{{\"prompt\":\"x\"}}'"
-        );
+        let c = format!("curl https://api.example.com -H 'A: ${{K}}' {flag} '{{\"prompt\":\"x\"}}'");
         let p = parse_curl(&c).unwrap();
         assert_eq!(p.data.as_deref(), Some("{\"prompt\":\"x\"}"));
     }
@@ -68,54 +58,28 @@ fn curl_line_continuation_and_variants() {
 #[test]
 fn curl_refusals() {
     assert!(parse_curl("").is_err());
-    assert!(parse_curl("wget https://example.com")
-        .unwrap_err()
-        .contains("expected a curl"));
-    assert!(parse_curl("curl -H 'X: y' -d '{}'")
-        .unwrap_err()
-        .contains("no URL"));
-    assert!(parse_curl("curl -X GET https://api.example.com/v1")
-        .unwrap_err()
-        .contains("only POST"));
+    assert!(parse_curl("wget https://example.com").unwrap_err().contains("expected a curl"));
+    assert!(parse_curl("curl -H 'X: y' -d '{}'").unwrap_err().contains("no URL"));
+    assert!(parse_curl("curl -X GET https://api.example.com/v1").unwrap_err().contains("only POST"));
     assert!(parse_curl("curl -u user:pass https://api.example.com/v1 -d '{\"x\":1}'")
         .unwrap_err()
         .contains("basic auth"));
-    assert!(parse_curl("curl -F 'file=@foo.png' https://api.example.com/v1")
+    assert!(parse_curl("curl -F 'file=@foo.png' https://api.example.com/v1").unwrap_err().contains("multipart"));
+    assert!(parse_curl("curl https://api.example.com/v1 --data-binary @body.json")
         .unwrap_err()
-        .contains("multipart"));
-    assert!(
-        parse_curl("curl https://api.example.com/v1 --data-binary @body.json")
-            .unwrap_err()
-            .contains("not supported")
-    );
-    assert!(
-        parse_curl("curl https://api.example.com/v1 -H 'no-colon-here' -d '{}'")
-            .unwrap_err()
-            .contains("malformed header")
-    );
-    assert!(parse_curl("curl https://api.example.com/v1 -d '{unclosed")
+        .contains("not supported"));
+    assert!(parse_curl("curl https://api.example.com/v1 -H 'no-colon-here' -d '{}'")
         .unwrap_err()
-        .contains("unclosed quote"));
+        .contains("malformed header"));
+    assert!(parse_curl("curl https://api.example.com/v1 -d '{unclosed").unwrap_err().contains("unclosed quote"));
 }
 
 #[test]
 fn curl_suggest_env_name() {
-    assert_eq!(
-        suggest_env_name("https://api.openai.com/v1/chat/completions"),
-        "OPENAI_API_KEY"
-    );
-    assert_eq!(
-        suggest_env_name("https://api.anthropic.com/v1/messages"),
-        "ANTHROPIC_API_KEY"
-    );
-    assert_eq!(
-        suggest_env_name("https://api.groq.com/openai/v1/chat/completions"),
-        "GROQ_API_KEY"
-    );
-    assert_eq!(
-        suggest_env_name("http://10.42.42.1:18080/v1/chat/completions"),
-        "API_KEY"
-    );
+    assert_eq!(suggest_env_name("https://api.openai.com/v1/chat/completions"), "OPENAI_API_KEY");
+    assert_eq!(suggest_env_name("https://api.anthropic.com/v1/messages"), "ANTHROPIC_API_KEY");
+    assert_eq!(suggest_env_name("https://api.groq.com/openai/v1/chat/completions"), "GROQ_API_KEY");
+    assert_eq!(suggest_env_name("http://10.42.42.1:18080/v1/chat/completions"), "API_KEY");
     assert_eq!(suggest_env_name(""), "API_KEY");
 }
 
@@ -135,8 +99,7 @@ fn curl_prompt_injection_and_credentials_and_response_path() {
         serde_json::to_string(&body).unwrap()
     );
     let parsed = parse_curl(&curl).unwrap();
-    let entry =
-        curl_to_provider_entry("x", &parsed, None, None, None, None, None).unwrap();
+    let entry = curl_to_provider_entry("x", &parsed, None, None, None, None, None).unwrap();
     let msgs = entry["body"]["messages"].as_array().unwrap();
     assert_eq!(msgs[0]["content"], "Be concise.");
     assert_eq!(msgs[1]["content"], "first");
@@ -150,8 +113,7 @@ fn curl_prompt_injection_and_credentials_and_response_path() {
         r#"-d '{"model":"command-r","message":"hi"}'"#
     );
     let cp = parse_curl(cohere_curl).unwrap();
-    let ce =
-        curl_to_provider_entry("cohere", &cp, None, None, None, None, None).unwrap();
+    let ce = curl_to_provider_entry("cohere", &cp, None, None, None, None, None).unwrap();
     assert_eq!(ce["body"]["message"], "{prompt}");
     assert_eq!(ce["response_path"], "text");
 
@@ -173,8 +135,7 @@ fn curl_prompt_injection_and_credentials_and_response_path() {
         r#"-d '{"model":"m","messages":[{"role":"user","content":"hi"}]}'"#
     );
     let lp = parse_curl(lit_curl).unwrap();
-    let err =
-        curl_to_provider_entry("openai", &lp, None, None, None, None, None).unwrap_err();
+    let err = curl_to_provider_entry("openai", &lp, None, None, None, None, None).unwrap_err();
     assert!(err.contains("literal credential"));
     assert!(err.contains("OPENAI_API_KEY"));
 
@@ -188,10 +149,7 @@ fn curl_prompt_injection_and_credentials_and_response_path() {
         None,
     )
     .unwrap();
-    assert_eq!(
-        swapped["headers"]["Authorization"],
-        "Bearer ${OPENAI_API_KEY}"
-    );
+    assert_eq!(swapped["headers"]["Authorization"], "Bearer ${OPENAI_API_KEY}");
     assert_eq!(swapped["prompt_wrapper"], "Be terse: {prompt}");
     assert_eq!(swapped["timeout"], 120);
     validate_provider_config(&swapped).unwrap();
@@ -203,11 +161,9 @@ fn curl_prompt_injection_and_credentials_and_response_path() {
         headers: vec![("X-Auth".into(), "${K}".into())],
         data: None,
     };
-    assert!(
-        curl_to_provider_entry("x", &no_body, None, None, None, None, None)
-            .unwrap_err()
-            .contains("no request body")
-    );
+    assert!(curl_to_provider_entry("x", &no_body, None, None, None, None, None)
+        .unwrap_err()
+        .contains("no request body"));
 }
 
 // ─── test_http_deadline.py (Tier 1 in-process HTTP, 0 child processes) ──────
@@ -282,9 +238,7 @@ fn http_tier1_wall_clock_deadline_enforced() {
         if let Ok((mut stream, _)) = listener.accept() {
             let mut buf = [0u8; 1024];
             let _ = stream.read(&mut buf);
-            let _ = stream.write_all(
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"a\"\r\n",
-            );
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"a\"\r\n");
             std::thread::sleep(Duration::from_millis(1200));
         }
     });
@@ -300,14 +254,8 @@ fn http_tier1_wall_clock_deadline_enforced() {
     let t0 = Instant::now();
     let err = h.generate("hi", 0.3, None).unwrap_err().to_string();
     let elapsed = t0.elapsed();
-    assert!(
-        elapsed < Duration::from_millis(1000),
-        "deadline not enforced in time: {elapsed:?}"
-    );
-    assert!(
-        err.contains("slow-http http error: timed out after 0.3s"),
-        "unexpected error: {err}"
-    );
+    assert!(elapsed < Duration::from_millis(1000), "deadline not enforced in time: {elapsed:?}");
+    assert!(err.contains("slow-http http error: timed out after 0.3s"), "unexpected error: {err}");
     let _ = handle.join();
 }
 
@@ -315,10 +263,7 @@ fn http_tier1_wall_clock_deadline_enforced() {
 
 #[test]
 fn makakoo_enumerate_and_hydrate() {
-    let dir = std::env::temp_dir().join(format!(
-        "lope-makakoo-test-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let dir = std::env::temp_dir().join(format!("lope-makakoo-test-{}", uuid::Uuid::new_v4().simple()));
     let reg = dir.join("registered");
     std::fs::create_dir_all(&reg).unwrap();
     std::fs::write(reg.join("zeta.toml"), "name = 'zeta'\n").unwrap();
@@ -345,8 +290,7 @@ fn makakoo_enumerate_and_hydrate() {
         "error": "",
         "flag_error_hint": ""
     });
-    let vr =
-        hydrate_makakoo_result(&serde_json::to_string(&payload).unwrap(), "alpha", 2.0);
+    let vr = hydrate_makakoo_result(&serde_json::to_string(&payload).unwrap(), "alpha", 2.0);
     assert_eq!(vr.validator_name, "alpha");
     assert_eq!(vr.verdict.status, VerdictStatus::Pass);
     assert!((vr.verdict.confidence - 0.92).abs() < 1e-9);
