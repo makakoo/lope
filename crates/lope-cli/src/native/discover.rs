@@ -172,8 +172,36 @@ pub fn run_configure() -> Native {
     out.flush();
     let cfg = run_selector(&available);
     let path = config::default_path();
-    if let Err(e) = config::save(&cfg, &path) {
-        return Native::Delegate(format!("configure save failed: {e}"));
+    let _lock = match config::ConfigLock::acquire(&path, config::configured_lock_timeout()) {
+        Ok(lock) => lock,
+        Err(e) => {
+            eprintln!("ERROR: {e}");
+            let code = match e {
+                config::ConfigLockError::Timeout { .. } => lope_core::exit::RUN_LOCK_HELD,
+                config::ConfigLockError::Io { .. } => 1,
+            };
+            return Native::Exit(code);
+        }
+    };
+    match config::load_state_locked(&path) {
+        config::ConfigLoadState::Missing | config::ConfigLoadState::Valid(_) => {}
+        config::ConfigLoadState::Invalid(reason) => {
+            eprintln!("ERROR: refusing to modify {}: config is invalid ({reason}).", path.display());
+            if config::is_legacy_starter_file(&path) {
+                eprintln!(
+                    "       Detected legacy SleepBanana starter format. Migrate losslessly with: lope team import-legacy-starter"
+                );
+            }
+            return Native::Exit(1);
+        }
+        config::ConfigLoadState::Unreadable(reason) => {
+            eprintln!("ERROR: refusing to modify {}: config is unreadable ({reason}).", path.display());
+            return Native::Exit(1);
+        }
+    }
+    if let Err(e) = config::save_unlocked(&cfg, &path) {
+        eprintln!("ERROR: failed to save config {}: {e}", path.display());
+        return Native::Exit(1);
     }
     let val_names: Vec<String> = cfg.validators.iter().map(config::py_str).collect();
     out.line(format!("\nConfig saved to {}", path.display()));

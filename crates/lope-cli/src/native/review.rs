@@ -88,7 +88,7 @@ pub fn run(m: &ArgMatches) -> Native {
 
     let (cfg, pool) = match scope::resolve(m) {
         Ok(x) => x,
-        Err(reason) => return Native::Delegate(reason),
+        Err(n) => return n,
     };
     for w in &pool.warnings {
         eprintln!("{w}");
@@ -258,7 +258,7 @@ fn run_consensus(
 ) -> Native {
     let (cfg, pool) = match scope::resolve(m) {
         Ok(x) => x,
-        Err(reason) => return Native::Delegate(reason),
+        Err(n) => return n,
     };
     for w in &pool.warnings {
         eprintln!("{w}");

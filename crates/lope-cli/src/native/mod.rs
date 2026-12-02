@@ -135,7 +135,17 @@ mod tests {
                         | ["compare"]
                         | ["review"]
                         | ["team"]
-                        | ["team", "list" | "remove" | "enable" | "disable" | "add" | "test" | "health"]
+                        | [
+                            "team",
+                            "list"
+                                | "remove"
+                                | "enable"
+                                | "disable"
+                                | "add"
+                                | "test"
+                                | "health"
+                                | "import-legacy-starter"
+                        ]
                         | ["configure"]
                         | ["memory"]
                         | ["memory", "stats" | "search" | "file" | "hotspots" | "forget" | "gates"]

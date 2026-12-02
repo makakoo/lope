@@ -60,9 +60,12 @@ pub fn run(m: &ArgMatches) -> Native {
 
     let (cfg, pool) = match scope::resolve(m) {
         Ok(x) => x,
-        Err(e) => {
+        Err(n) => {
             drop(_run_lock);
-            return Native::Delegate(format!("implement: {e}"));
+            return match n {
+                Native::Delegate(e) => Native::Delegate(format!("implement: {e}")),
+                other => other,
+            };
         }
     };
     let sc = match scope::start("implement", &cfg, false) {

@@ -211,9 +211,12 @@ pub fn run(m: &ArgMatches) -> Native {
 
     let (cfg, pool) = match scope::resolve(m) {
         Ok(x) => x,
-        Err(e) => {
+        Err(n) => {
             drop(_run_lock);
-            return Native::Delegate(format!("negotiate: {e}"));
+            return match n {
+                Native::Delegate(e) => Native::Delegate(format!("negotiate: {e}")),
+                other => other,
+            };
         }
     };
     let sc = match scope::start("negotiate", &cfg, false) {

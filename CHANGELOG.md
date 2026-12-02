@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.3 — Safe council writes, transactional locking, JSON team readback & no-discovery mode
+
+- **Typed config load state & fail-closed mutators (`lope-core`, `lope/config.py`, `team`, `configure`, `healer`):** Loading classifies files into `missing | valid | invalid(reason) | unreadable(reason)` and validates nested fields strictly (such as `providers`, `disabled`, `validators`, and `learned_adapters`) without silent normalization. Every mutator (`team enable`, `team disable`, `team add`, `team remove`, `configure`, and learned-adapter persistence) refuses before writing on invalid or unreadable configs, exits non-zero with a clear diagnostic, and leaves the existing file bytes untouched.
+- **Lossless import of the exact legacy SleepBanana starter (`lope team import-legacy-starter`):** Converts the exact versionless 4-key Desktop starter object (`primary`, `validators`, `parallel`, `timeout`) to v1 while preserving members, primary, parallel mode, and timeout (including `900`). Other versionless JSON, invalid files, missing files, and existing v1 configs are rejected untouched.
+- **Transactional cross-process config locking (`<config>.lock`):** Native Rust and Python compat writers now acquire the exclusive lock before load/validation and hold it through mutation and atomic rename, eliminating lost updates under concurrent `team` writes. Lock contention fails cleanly with exit `75` (`EX_TEMPFAIL`) on timeout (`LOPE_CONFIG_LOCK_TIMEOUT`, default `10s`).
+- **Versioned machine-readable team readback (`lope team list --json`):** Emits `{"schema": 1, "configState", "configReason", "legacyStarter", "primary", "active", "disabled", "available"}` with per-member `pathAvailable` kept separate from saved membership, without ever invoking a provider binary.
+- **No-discovery run mode (`--no-discovery` / `LOPE_NO_DISCOVERY=1`):** Both native and Python runtimes now exit with distinct code `78` (`EX_CONFIG`) and a clear error instead of running first-run discovery when the effective validator roster is empty.
+- **Disabled built-in tombstones (`disabled`):** `lope team disable <builtin>` persists the ID under `disabled`; `lope team list` and `lope team list --json` report it separately from available built-ins; `lope team enable` removes the tombstone and omits the key when empty.
+
 ## 2.0.2 — Native Windows support (x86_64-pc-windows-msvc)
 
 - **Native Windows CLI & release binary (`lope-x86_64-pc-windows-msvc.zip`):** Ported process supervision, path resolution (`USERPROFILE`, `PATHEXT`), terminal detection (`std::io::IsTerminal`), pure-Rust UTC date formatting, and bundled static SQLite (`libsqlite3-sys` bundled on Windows) across all workspace crates so `lope.exe` builds and runs natively on Windows without Python or WSL.

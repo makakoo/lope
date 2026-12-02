@@ -46,13 +46,18 @@ The user wants to change who is on the lope team. Patterns:
 ## Verb shape
 
 ```bash
-lope team                         # == `lope team list`
-lope team list                    # show active + disabled + source tags
-lope team add NAME [flags]        # upsert + enable
-lope team add NAME --from-curl "<curl>"    # paste curl, zero flag memorization
-lope team remove NAME             # drop from providers, validators, and primary
-lope team test NAME [PROMPT]      # call generate() once, print answer
+lope team                              # == `lope team list`
+lope team list [--json]                # show active + disabled + available (or versioned JSON, never invokes providers)
+lope team enable NAME... [--primary P] # enable built-in or saved custom teammate (clears disabled tombstone)
+lope team disable NAME...              # deactivate teammate (persists built-in ID in `disabled` tombstones)
+lope team add NAME [flags]             # upsert + enable
+lope team add NAME --from-curl "<curl>" # paste curl, zero flag memorization
+lope team remove NAME                  # drop from providers, validators, disabled list, and primary
+lope team test NAME [PROMPT]           # call generate() once, print answer
+lope team import-legacy-starter        # losslessly convert the exact legacy SleepBanana starter to v1
 ```
+
+All team mutators hold an exclusive cross-process lock (`<config>.lock`, tunable via `LOPE_CONFIG_LOCK_TIMEOUT`, exit `75` on timeout) from load through atomic rename and refuse to modify invalid or unreadable config files. To fail with exit `78` instead of first-run discovery when no validators are configured, pass `--no-discovery` or set `LOPE_NO_DISCOVERY=1`.
 
 ## Add — paste a curl (easiest)
 

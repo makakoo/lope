@@ -7,15 +7,207 @@
 
 use crate::pyjson::{self, Opts};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
+use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub const VERSION: i64 = 1;
+pub const DEFAULT_LOCK_TIMEOUT_SECS: f64 = 10.0;
 pub const DEFAULT_MODEL_CALL_TIMEOUT_SECONDS: i64 = 960;
 pub const DEFAULT_MAX_EXTERNAL_CALLS: i64 = 96;
 pub const DEFAULT_MAX_INPUT_BYTES: i64 = 16 * 1024 * 1024;
 pub const DEFAULT_MAX_OUTPUT_BYTES: i64 = 32 * 1024 * 1024;
 pub const DEFAULT_MAX_CHUNKS: i64 = 32;
+
+/// Built-in and auto-known Lope CLI IDs eligible for the exact legacy SleepBanana starter.
+pub const LEGACY_STARTER_KNOWN_IDS: [&str; 15] = [
+    "aider",
+    "claude",
+    "codex",
+    "gemini",
+    "opencode",
+    "vibe",
+    "ollama",
+    "goose",
+    "interpreter",
+    "llama-cpp",
+    "gh-copilot",
+    "amazon-q",
+    "pi",
+    "qwen",
+    "agy",
+];
+
+/// Typed result of loading a config file from disk.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfigLoadState {
+    Missing,
+    Valid(Box<LopeCfg>),
+    Invalid(String),
+    Unreadable(String),
+}
+
+impl ConfigLoadState {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ConfigLoadState::Missing => "missing",
+            ConfigLoadState::Valid(_) => "valid",
+            ConfigLoadState::Invalid(_) => "invalid",
+            ConfigLoadState::Unreadable(_) => "unreadable",
+        }
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            ConfigLoadState::Invalid(r) | ConfigLoadState::Unreadable(r) => Some(r.as_str()),
+            ConfigLoadState::Missing | ConfigLoadState::Valid(_) => None,
+        }
+    }
+
+    pub fn into_valid(self) -> Option<LopeCfg> {
+        match self {
+            ConfigLoadState::Valid(cfg) => Some(*cfg),
+            _ => None,
+        }
+    }
+}
+
+/// Failure acquiring the cross-process config lock.
+#[derive(Debug)]
+pub enum ConfigLockError {
+    Timeout { path: PathBuf, timeout: Duration },
+    Io { path: PathBuf, source: std::io::Error },
+}
+
+impl fmt::Display for ConfigLockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConfigLockError::Timeout { path, timeout } => {
+                write!(f, "timed out after {:.3}s waiting for config lock {}", timeout.as_secs_f64(), path.display())
+            }
+            ConfigLockError::Io { path, source } => {
+                write!(f, "failed to acquire config lock {}: {source}", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConfigLockError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ConfigLockError::Io { source, .. } => Some(source),
+            ConfigLockError::Timeout { .. } => None,
+        }
+    }
+}
+
+/// Exclusive cross-process lock guard for `<config>.lock`, held from load through rename.
+pub struct ConfigLock {
+    file: std::fs::File,
+}
+
+impl ConfigLock {
+    pub fn acquire(config_path: &Path, timeout: Duration) -> Result<Self, ConfigLockError> {
+        let parent = config_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let mut lock_name = config_path.as_os_str().to_owned();
+        lock_name.push(".lock");
+        let lock_path = PathBuf::from(lock_name);
+
+        if let Err(source) = std::fs::create_dir_all(parent) {
+            return Err(ConfigLockError::Io { path: lock_path, source });
+        }
+
+        #[cfg(unix)]
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true).read(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let file = opts.open(&lock_path).map_err(|source| ConfigLockError::Io { path: lock_path.clone(), source })?;
+
+        let deadline = Instant::now() + timeout;
+        let mut backoff = Duration::from_millis(5);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let fd = file.as_raw_fd();
+            loop {
+                let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+                if rc == 0 {
+                    return Ok(ConfigLock { file });
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if err.kind() == std::io::ErrorKind::WouldBlock {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(ConfigLockError::Timeout { path: lock_path, timeout });
+                    }
+                    let remaining = deadline.saturating_duration_since(now);
+                    std::thread::sleep(backoff.min(remaining));
+                    backoff = (backoff * 2).min(Duration::from_millis(25));
+                    continue;
+                }
+                return Err(ConfigLockError::Io { path: lock_path, source: err });
+            }
+        }
+
+        #[cfg(not(unix))]
+        {
+            loop {
+                match file.try_lock() {
+                    Ok(()) => return Ok(ConfigLock { file }),
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        let now = Instant::now();
+                        if now >= deadline {
+                            return Err(ConfigLockError::Timeout { path: lock_path, timeout });
+                        }
+                        let remaining = deadline.saturating_duration_since(now);
+                        std::thread::sleep(backoff.min(remaining));
+                        backoff = (backoff * 2).min(Duration::from_millis(25));
+                    }
+                    Err(std::fs::TryLockError::Error(source)) => {
+                        return Err(ConfigLockError::Io { path: lock_path, source });
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for ConfigLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            unsafe {
+                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = self.file.unlock();
+        }
+    }
+}
+
+/// Lock timeout configured via `LOPE_CONFIG_LOCK_TIMEOUT` (seconds), defaulting to 10s.
+pub fn configured_lock_timeout() -> Duration {
+    if let Ok(raw) = std::env::var("LOPE_CONFIG_LOCK_TIMEOUT") {
+        if let Ok(secs) = raw.trim().parse::<f64>() {
+            if secs.is_finite() && secs >= 0.0 {
+                return Duration::from_secs_f64(secs);
+            }
+        }
+    }
+    Duration::from_secs_f64(DEFAULT_LOCK_TIMEOUT_SECS)
+}
 
 /// Python `isinstance(v, int)` for a JSON value (bools are ints).
 pub fn py_int(v: &Value) -> Option<i64> {
@@ -115,6 +307,8 @@ pub struct LopeCfg {
     pub timeout: Value,
     pub parallel: bool,
     pub providers: Vec<Value>,
+    /// Persisted tombstones for manually disabled built-in / auto validator IDs.
+    pub disabled: Vec<String>,
     /// Insertion-ordered (Python dict).
     pub learned_adapters: Vec<(String, LearnedAdapter)>,
     pub run_timeout: Option<Value>,
@@ -134,6 +328,7 @@ impl LopeCfg {
             timeout: int_value(DEFAULT_MODEL_CALL_TIMEOUT_SECONDS),
             parallel: true,
             providers: vec![],
+            disabled: vec![],
             learned_adapters: vec![],
             run_timeout: None,
             allow_unbounded_run: false,
@@ -199,10 +394,13 @@ pub fn safe_read(path: &Path) -> Option<Value> {
     None
 }
 
-/// `_parse_dict` + `_hydrate_cfg`.
-pub fn hydrate(data: &Value) -> Option<LopeCfg> {
-    let obj = data.as_object()?;
-    // data.get("version", 0) != VERSION → None (1 == True in Python, 1.0 too)
+/// Strict validation of a v1 config JSON object. Never silently normalizes
+/// nested invalid fields.
+pub fn hydrate_result(data: &Value) -> Result<LopeCfg, String> {
+    let Some(obj) = data.as_object() else {
+        return Err("config root must be a JSON object".into());
+    };
+    // data.get("version", 0) != VERSION → invalid (1 == True in Python, 1.0 too)
     let version_ok = match obj.get("version") {
         None => false,
         Some(Value::Bool(true)) => true,
@@ -210,38 +408,88 @@ pub fn hydrate(data: &Value) -> Option<LopeCfg> {
         _ => false,
     };
     if !version_ok {
-        return None;
+        return Err(match obj.get("version") {
+            None => "missing required 'version' field (expected 1)".into(),
+            Some(v) => format!("unsupported config version {} (expected 1)", py_str(v)),
+        });
     }
-    let validators = obj.get("validators")?.as_array()?.clone();
-    let primary = obj.get("primary")?.as_str()?.to_string();
+    let validators = match obj.get("validators") {
+        Some(Value::Array(arr)) => {
+            if !arr.iter().all(Value::is_string) {
+                return Err("'validators' entries must be strings".into());
+            }
+            arr.clone()
+        }
+        None => return Err("missing required 'validators' array".into()),
+        Some(_) => return Err("'validators' must be a JSON array".into()),
+    };
+    let primary = match obj.get("primary") {
+        Some(Value::String(s)) => s.clone(),
+        None => return Err("missing required 'primary' string".into()),
+        Some(_) => return Err("'primary' must be a string".into()),
+    };
     let timeout = obj.get("timeout").cloned().unwrap_or(int_value(DEFAULT_MODEL_CALL_TIMEOUT_SECONDS));
-    py_int(&timeout)?;
+    if py_int(&timeout).is_none() {
+        return Err("'timeout' must be an integer".into());
+    }
     let parallel = match obj.get("parallel") {
         None => true,
         Some(Value::Bool(b)) => *b,
-        Some(_) => return None,
+        Some(_) => return Err("'parallel' must be a boolean".into()),
     };
     let providers = match obj.get("providers") {
-        Some(Value::Array(a)) => a.clone(),
-        _ => vec![],
+        None => vec![],
+        Some(Value::Array(a)) => {
+            for (idx, item) in a.iter().enumerate() {
+                let Some(entry) = item.as_object() else {
+                    return Err(format!("'providers[{idx}]' must be a JSON object"));
+                };
+                if let Some(n) = entry.get("name") {
+                    if !n.is_string() {
+                        return Err(format!("'providers[{idx}].name' must be a string"));
+                    }
+                }
+                if let Some(t) = entry.get("type") {
+                    if !t.is_string() {
+                        return Err(format!("'providers[{idx}].type' must be a string"));
+                    }
+                }
+            }
+            a.clone()
+        }
+        Some(_) => return Err("'providers' must be a JSON array".into()),
+    };
+    let disabled = match obj.get("disabled") {
+        None => vec![],
+        Some(Value::Array(a)) => {
+            let mut out = Vec::with_capacity(a.len());
+            for (idx, item) in a.iter().enumerate() {
+                let Some(s) = item.as_str() else {
+                    return Err(format!("'disabled[{idx}]' must be a string"));
+                };
+                out.push(s.to_string());
+            }
+            out
+        }
+        Some(_) => return Err("'disabled' must be a JSON array of strings".into()),
     };
     let run_timeout = match obj.get("run_timeout") {
         None | Some(Value::Null) => None,
         Some(v) => match py_int(v) {
             Some(i) if i > 0 => Some(v.clone()),
-            _ => return None,
+            _ => return Err("'run_timeout' must be a positive integer or null".into()),
         },
     };
     let allow_unbounded_run = match obj.get("allow_unbounded_run") {
         None => false,
         Some(Value::Bool(b)) => *b,
-        Some(_) => return None,
+        Some(_) => return Err("'allow_unbounded_run' must be a boolean".into()),
     };
-    let get_pos = |k: &str, d: i64| -> Option<Value> {
+    let get_pos = |k: &str, d: i64| -> Result<Value, String> {
         let v = obj.get(k).cloned().unwrap_or(int_value(d));
         match py_int(&v) {
-            Some(i) if i > 0 => Some(v),
-            _ => None,
+            Some(i) if i > 0 => Ok(v),
+            _ => Err(format!("'{k}' must be a positive integer")),
         }
     };
     let max_calls = get_pos("max_calls", DEFAULT_MAX_EXTERNAL_CALLS)?;
@@ -251,23 +499,29 @@ pub fn hydrate(data: &Value) -> Option<LopeCfg> {
     let request_policy = match obj.get("request_policy") {
         None => "auto".to_string(),
         Some(Value::String(s)) if matches!(s.as_str(), "auto" | "direct" | "chunk") => s.clone(),
-        Some(_) => return None,
+        Some(_) => return Err("'request_policy' must be one of 'auto', 'direct', 'chunk'".into()),
     };
     let mut learned = Vec::new();
-    if let Some(Value::Object(raw)) = obj.get("learned_adapters") {
+    if let Some(raw_val) = obj.get("learned_adapters") {
+        let Some(raw) = raw_val.as_object() else {
+            return Err("'learned_adapters' must be a JSON object".into());
+        };
         for (name, entry) in raw {
-            let Some(e) = entry.as_object() else { continue };
+            let Some(e) = entry.as_object() else {
+                return Err(format!("'learned_adapters.{name}' must be a JSON object"));
+            };
             let argv = e.get("argv_template").cloned().unwrap_or(Value::Array(vec![]));
             let Some(items) = argv.as_array() else {
-                continue;
+                return Err(format!("'learned_adapters.{name}.argv_template' must be a JSON array of strings"));
             };
             if !items.iter().all(Value::is_string) {
-                continue;
+                return Err(format!("'learned_adapters.{name}.argv_template' entries must be strings"));
             }
             let argv_template: Vec<String> = items.iter().map(|x| x.as_str().unwrap().to_string()).collect();
-            // float(...) raising in Python aborts the whole load; mirror as None.
-            let timestamp = py_float(e.get("timestamp").unwrap_or(&Value::from(0.0)))?;
-            let confidence = py_float(e.get("confidence").unwrap_or(&Value::from(0.0)))?;
+            let timestamp = py_float(e.get("timestamp").unwrap_or(&Value::from(0.0)))
+                .ok_or_else(|| format!("'learned_adapters.{name}.timestamp' must be numeric"))?;
+            let confidence = py_float(e.get("confidence").unwrap_or(&Value::from(0.0)))
+                .ok_or_else(|| format!("'learned_adapters.{name}.confidence' must be numeric"))?;
             learned.retain(|(n, _): &(String, LearnedAdapter)| n != name);
             learned.push((
                 name.clone(),
@@ -282,12 +536,13 @@ pub fn hydrate(data: &Value) -> Option<LopeCfg> {
             ));
         }
     }
-    Some(LopeCfg {
+    Ok(LopeCfg {
         validators,
         primary,
         timeout,
         parallel,
         providers,
+        disabled,
         learned_adapters: learned,
         run_timeout,
         allow_unbounded_run,
@@ -299,9 +554,165 @@ pub fn hydrate(data: &Value) -> Option<LopeCfg> {
     })
 }
 
+/// `_parse_dict` + `_hydrate_cfg`.
+pub fn hydrate(data: &Value) -> Option<LopeCfg> {
+    hydrate_result(data).ok()
+}
+
+/// Parse the exact versionless legacy SleepBanana Desktop starter shape into a v1 `LopeCfg`.
+///
+/// Only the exact 4-key starter object (`primary`, `validators`, `parallel`, `timeout`,
+/// no `version`, no extra keys, up to 3 distinct known Lope CLI IDs, `primary` equal to
+/// `validators[0]` when populated or `"claude"` when empty, boolean `parallel`, positive
+/// integer `timeout`) is accepted. All other versionless JSON is rejected.
+pub fn parse_legacy_starter(data: &Value) -> Result<LopeCfg, String> {
+    let Some(obj) = data.as_object() else {
+        return Err("root must be a JSON object".into());
+    };
+    if obj.contains_key("version") {
+        return Err("config has a 'version' key (not a versionless legacy starter)".into());
+    }
+    const EXPECTED_KEYS: [&str; 4] = ["primary", "validators", "parallel", "timeout"];
+    if obj.len() != EXPECTED_KEYS.len() || !EXPECTED_KEYS.iter().all(|k| obj.contains_key(*k)) {
+        return Err("expected exact keys: primary, validators, parallel, timeout".into());
+    }
+    let Some(raw_validators) = obj.get("validators").and_then(Value::as_array) else {
+        return Err("'validators' must be a JSON array".into());
+    };
+    if raw_validators.len() > 3 {
+        return Err("legacy starter 'validators' cannot have more than 3 entries".into());
+    }
+    let mut seen = HashSet::new();
+    let mut validators = Vec::with_capacity(raw_validators.len());
+    for item in raw_validators {
+        let Some(id) = item.as_str() else {
+            return Err("'validators' entries must be strings".into());
+        };
+        if !LEGACY_STARTER_KNOWN_IDS.contains(&id) {
+            return Err(format!("unrecognized legacy starter validator ID '{id}'"));
+        }
+        if !seen.insert(id) {
+            return Err(format!("duplicate validator ID '{id}' in legacy starter"));
+        }
+        validators.push(Value::String(id.to_string()));
+    }
+    let Some(primary) = obj.get("primary").and_then(Value::as_str) else {
+        return Err("'primary' must be a string".into());
+    };
+    if validators.is_empty() {
+        if primary != "claude" {
+            return Err("empty legacy starter must have primary 'claude'".into());
+        }
+    } else if validators[0].as_str() != Some(primary) {
+        return Err("populated legacy starter 'primary' must match validators[0]".into());
+    }
+    let Some(parallel) = obj.get("parallel").and_then(Value::as_bool) else {
+        return Err("'parallel' must be a boolean".into());
+    };
+    let timeout_val = obj.get("timeout").unwrap();
+    let timeout_i64 = match timeout_val {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok())),
+        _ => None,
+    };
+    let Some(timeout_secs) = timeout_i64.filter(|&i| i > 0) else {
+        return Err("'timeout' must be a positive integer".into());
+    };
+
+    let mut cfg = LopeCfg::defaults();
+    cfg.validators = validators;
+    cfg.primary = primary.to_string();
+    cfg.parallel = parallel;
+    cfg.timeout = int_value(timeout_secs);
+    Ok(cfg)
+}
+
+/// Check whether `path` currently contains the exact legacy SleepBanana starter.
+pub fn is_legacy_starter_file(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    let Ok(val) = pyjson::loads(text) else {
+        return false;
+    };
+    parse_legacy_starter(&val).is_ok()
+}
+
+/// Read raw JSON from `path` with explicit missing/unreadable/invalid error reporting.
+pub fn read_raw_json(path: &Path, retries: usize) -> Result<Option<Value>, ConfigLoadState> {
+    for attempt in 0..=retries {
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(ConfigLoadState::Unreadable(e.to_string())),
+        };
+        let is_symlink = meta.file_type().is_symlink();
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let text = match std::str::from_utf8(&bytes) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        if attempt < retries {
+                            std::thread::sleep(Duration::from_millis(50));
+                            continue;
+                        }
+                        return Err(ConfigLoadState::Invalid(format!("config is not valid UTF-8: {e}")));
+                    }
+                };
+                match pyjson::loads(text) {
+                    Ok(val) => return Ok(Some(val)),
+                    Err(e) => {
+                        if attempt < retries {
+                            std::thread::sleep(Duration::from_millis(50));
+                            continue;
+                        }
+                        return Err(ConfigLoadState::Invalid(format!("invalid JSON: {e}")));
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if is_symlink {
+                    return Err(ConfigLoadState::Unreadable(format!("dangling symlink: {e}")));
+                }
+                if attempt < retries {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                return Ok(None);
+            }
+            Err(e) => return Err(ConfigLoadState::Unreadable(e.to_string())),
+        }
+    }
+    Ok(None)
+}
+
+/// Load `path` with typed state (`Missing | Valid | Invalid(reason) | Unreadable(reason)`).
+pub fn load_state_with_retries(path: &Path, retries: usize) -> ConfigLoadState {
+    match read_raw_json(path, retries) {
+        Ok(None) => ConfigLoadState::Missing,
+        Ok(Some(val)) => match hydrate_result(&val) {
+            Ok(cfg) => ConfigLoadState::Valid(Box::new(cfg)),
+            Err(reason) => ConfigLoadState::Invalid(reason),
+        },
+        Err(state) => state,
+    }
+}
+
+/// Unlocked typed load (tolerates one rename race via 50 ms retry).
+pub fn load_state(path: &Path) -> ConfigLoadState {
+    load_state_with_retries(path, 1)
+}
+
+/// Typed load when the caller already holds `ConfigLock` (no retry sleep).
+pub fn load_state_locked(path: &Path) -> ConfigLoadState {
+    load_state_with_retries(path, 0)
+}
+
 /// `load(path)`.
 pub fn load(path: &Path) -> Option<LopeCfg> {
-    hydrate(&safe_read(path)?)
+    load_state(path).into_valid()
 }
 
 /// CLI overrides for `load_layered` (layer 5); `None` = not given.
@@ -500,6 +911,9 @@ pub fn to_saved_json(cfg: &LopeCfg) -> Value {
     d.insert("timeout".into(), cfg.timeout.clone());
     d.insert("parallel".into(), Value::Bool(cfg.parallel));
     d.insert("providers".into(), Value::Array(cfg.providers.clone()));
+    if !cfg.disabled.is_empty() {
+        d.insert("disabled".into(), Value::Array(cfg.disabled.iter().cloned().map(Value::String).collect()));
+    }
     if !cfg.learned_adapters.is_empty() {
         let mut la = Map::new();
         for (name, a) in &cfg.learned_adapters {
@@ -531,46 +945,39 @@ pub fn to_saved_json(cfg: &LopeCfg) -> Value {
     Value::Object(d)
 }
 
-/// `save(cfg, path)`: exclusive flock on `<path>.lock` (opened "a+"), write
-/// `json.dump(data)` to a 0600 `tmpXXXXXXXX.tmp` in the same directory,
-/// fsync, rename over the target.
-pub fn save(cfg: &LopeCfg, path: &Path) -> std::io::Result<()> {
+/// Write `cfg` atomically to `path` while the caller ALREADY holds `ConfigLock`.
+pub fn save_unlocked(cfg: &LopeCfg, path: &Path) -> std::io::Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
     let text = pyjson::dumps(&to_saved_json(cfg), &Opts::default());
-    let mut lock_name = path.as_os_str().to_owned();
-    lock_name.push(".lock");
-    let _lock = std::fs::OpenOptions::new().create(true).append(true).read(true).open(PathBuf::from(lock_name))?;
-    #[cfg(unix)]
-    let (fd, locked) = {
-        let fd = std::os::unix::io::AsRawFd::as_raw_fd(&_lock);
-        let locked = unsafe { libc::flock(fd, libc::LOCK_EX) } == 0;
-        (fd, locked)
-    };
-    let result = (|| {
-        let mut tmp = tempfile_in(parent)?;
-        tmp.1.write_all(text.as_bytes())?;
-        tmp.1.flush()?;
-        tmp.1.sync_all()?;
-        drop(tmp.1);
-        #[cfg(windows)]
-        let rename_res = std::fs::rename(&tmp.0, path).or_else(|_| {
-            let _ = std::fs::remove_file(path);
-            std::fs::rename(&tmp.0, path)
-        });
-        #[cfg(not(windows))]
-        let rename_res = std::fs::rename(&tmp.0, path);
-        if let Err(e) = rename_res {
-            let _ = std::fs::remove_file(&tmp.0);
-            return Err(e);
-        }
-        Ok(())
-    })();
-    #[cfg(unix)]
-    if locked {
-        unsafe { libc::flock(fd, libc::LOCK_UN) };
+    let mut tmp = tempfile_in(parent)?;
+    tmp.1.write_all(text.as_bytes())?;
+    tmp.1.flush()?;
+    tmp.1.sync_all()?;
+    drop(tmp.1);
+    #[cfg(windows)]
+    let rename_res = std::fs::rename(&tmp.0, path).or_else(|_| {
+        let _ = std::fs::remove_file(path);
+        std::fs::rename(&tmp.0, path)
+    });
+    #[cfg(not(windows))]
+    let rename_res = std::fs::rename(&tmp.0, path);
+    if let Err(e) = rename_res {
+        let _ = std::fs::remove_file(&tmp.0);
+        return Err(e);
     }
-    result
+    Ok(())
+}
+
+/// `save(cfg, path)`: acquire exclusive cross-process lock with timeout, write
+/// `json.dump(data)` to a 0600 `tmpXXXXXXXX.tmp` in the same directory,
+/// fsync, rename over the target, then release lock.
+pub fn save(cfg: &LopeCfg, path: &Path) -> std::io::Result<()> {
+    let _lock = ConfigLock::acquire(path, configured_lock_timeout()).map_err(|e| match e {
+        ConfigLockError::Timeout { .. } => std::io::Error::new(std::io::ErrorKind::TimedOut, e.to_string()),
+        ConfigLockError::Io { source, .. } => source,
+    })?;
+    save_unlocked(cfg, path)
 }
 
 /// `tempfile.mkstemp(dir=..., suffix=".tmp")`: `tmp` + 8 random chars, 0600 on Unix.
@@ -620,5 +1027,73 @@ mod tests {
             pyjson::dumps(&to_saved_json(&c), &Opts::default()),
             r#"{"version": 1, "validators": ["a"], "primary": "a", "timeout": 960, "parallel": true, "providers": []}"#
         );
+    }
+
+    #[test]
+    fn typed_load_state_and_nested_invalids() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.json");
+        assert_eq!(load_state(&p), ConfigLoadState::Missing);
+
+        // Nested invalid providers (object instead of array) must not be silently normalized.
+        std::fs::write(&p, r#"{"version":1,"validators":["codex"],"primary":"codex","providers":{"x":1}}"#).unwrap();
+        assert!(matches!(load_state(&p), ConfigLoadState::Invalid(r) if r.contains("providers")));
+
+        // Nested invalid disabled (object instead of array of strings).
+        std::fs::write(&p, r#"{"version":1,"validators":["codex"],"primary":"codex","disabled":{"codex":true}}"#)
+            .unwrap();
+        assert!(matches!(load_state(&p), ConfigLoadState::Invalid(r) if r.contains("disabled")));
+
+        // Nested invalid learned_adapters (list instead of object).
+        std::fs::write(&p, r#"{"version":1,"validators":["codex"],"primary":"codex","learned_adapters":[]}"#).unwrap();
+        assert!(matches!(load_state(&p), ConfigLoadState::Invalid(r) if r.contains("learned_adapters")));
+
+        // Valid v1 with disabled tombstone roundtrips cleanly.
+        std::fs::write(
+            &p,
+            r#"{"version":1,"validators":["codex"],"primary":"codex","timeout":900,"parallel":true,"providers":[],"disabled":["gemini"]}"#,
+        )
+        .unwrap();
+        match load_state(&p) {
+            ConfigLoadState::Valid(cfg) => {
+                assert_eq!(cfg.disabled, vec!["gemini".to_string()]);
+                assert_eq!(cfg.timeout_secs(), 900);
+            }
+            other => panic!("expected Valid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn legacy_starter_strict_matching() {
+        let empty = pyjson::loads(
+            "{\n  \"primary\": \"claude\",\n  \"validators\": [],\n  \"parallel\": true,\n  \"timeout\": 900\n}\n",
+        )
+        .unwrap();
+        let cfg = parse_legacy_starter(&empty).unwrap();
+        assert!(cfg.validators.is_empty());
+        assert_eq!(cfg.primary, "claude");
+        assert!(cfg.parallel);
+        assert_eq!(cfg.timeout_secs(), 900);
+
+        let pop = pyjson::loads(
+            "{\n  \"primary\": \"codex\",\n  \"validators\": [\n    \"codex\",\n    \"gemini\"\n  ],\n  \"parallel\": true,\n  \"timeout\": 900\n}\n",
+        )
+        .unwrap();
+        let cfg = parse_legacy_starter(&pop).unwrap();
+        assert_eq!(cfg.validator_names(), vec!["codex", "gemini"]);
+        assert_eq!(cfg.primary, "codex");
+        assert_eq!(cfg.timeout_secs(), 900);
+
+        // Other versionless shapes stay rejected.
+        for bad in [
+            r#"{"primary":"codex","validators":["codex"]}"#,
+            r#"{"primary":"codex","validators":["codex"],"parallel":true,"timeout":900,"extra":1}"#,
+            r#"{"primary":"claude","validators":["codex"],"parallel":true,"timeout":900}"#,
+            r#"{"primary":"codex","validators":["codex"],"parallel":true,"timeout":true}"#,
+            r#"{"primary":"nope","validators":["nope"],"parallel":true,"timeout":900}"#,
+        ] {
+            let v = pyjson::loads(bad).unwrap();
+            assert!(parse_legacy_starter(&v).is_err(), "should reject {bad}");
+        }
     }
 }

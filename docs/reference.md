@@ -18,7 +18,7 @@ Lope is primarily a CLI harness that runs **other** AI CLIs as validators. You i
 
 Works for **three domains**: `engineering` (default), `business`, `research`. Same loop, different validator role prompt and artifact labels. The domain knob applies to `negotiate`; single-shot verbs are domain-agnostic.
 
-Version: `lope 2.0.2 (compat 0.17.3)` (`/usr/local/bin/lope` native Rust CLI; `/usr/local/bin/lope-py` Python `0.17.3` rollback).
+Version: `lope 2.0.3 (compat 0.17.3)` (`/usr/local/bin/lope` native Rust CLI; `/usr/local/bin/lope-py` Python `0.17.3` rollback).
 
 Repo: https://github.com/makakoo/lope (`v2` branch for Lope 2.0) · MIT · Native Rust CLI (replaces Python runtime on `/usr/local/bin/lope`; emergency Python fallback via `LOPE_FORCE_PYTHON=1` or `lope-py`).
 
@@ -39,13 +39,13 @@ Command surface: structured sprint modes (`negotiate`, `execute`, `implement`, `
 | **Vote** | `lope vote "<q>" --options A,B,C` | `/lope-vote` | Each validator picks exactly one option label. Tally + winner. Whole-token strict parsing. |
 | **Compare** | `lope compare <a> <b>` | `/lope-compare` | Each validator picks between two files against explicit `--criteria`. Tally + winner. |
 | **Pipe** | `<cmd> \| lope pipe` | `/lope-pipe` | Read stdin as the prompt; fan out; per-validator sections. Default per-validator isolation; `--require-all` for strict. |
-| **Team** | `lope team {list,enable,disable,add,remove,test}` | `/lope-team` | Manage the validator roster — enable built-ins, add local CLI binaries or OpenAI-compatible HTTP endpoints, disable/drop teammates, smoke-test keys/URLs/binaries. No JSON editing. |
+| **Team** | `lope team {list,enable,disable,add,remove,test,health,import-legacy-starter}` | `/lope-team` | Manage the validator roster — inspect versioned JSON status (`list --json`), enable/disable built-ins with persisted tombstones, add local CLI binaries or OpenAI-compatible HTTP endpoints, losslessly import the exact legacy SleepBanana starter, drop teammates, or smoke-test providers. No JSON editing. |
 | **Gate** | `lope gate {save,check}` | — | Run project-defined objective evidence gates, save a baseline, and compare later runs for regressions. |
 | **Check** | `lope check` | — | CI-friendly one-shot run of project-defined objective evidence gates. |
 | **Memory** | `lope memory {stats,search,file,hotspots,forget}` | — | Query the persistent finding store written by `lope review --remember`. See [docs/memory.md](memory.md). |
 | **Deliberate** | `lope deliberate <template> <scenario>` | — | Run a 7-stage Agent-Order-style council on an ADR / PRD / RFC / build-vs-buy / migration-plan / incident-review. See [docs/deliberation.md](deliberation.md). |
 | **Flow** *(v0.11)* | `lope flow {run,validate,render,init,list}` | `/lope-flow` | Run a declarative DOT **graph** workflow — agent / ensemble-review / shell-gate / judge-router nodes, conditioned edges, fan-out + fix-loops. Autonomous (no human gates), bounded by per-node and graph-wide visit caps. See [Flow](#flow--declarative-graph-workflows). |
-| **Update** | `lope update` (`lope upgrade` alias) | — | Delegated to the Python updater (`0.17.3`) in Lope v2.0.2 (`FR38`/`OQ-2`) until native `makakoo/lope` (`v2`) self-update / Homebrew distribution settles. Supports `--dry-run`, `--method`, `--host`, `--skip-install`, `--allow-dirty`. |
+| **Update** | `lope update` (`lope upgrade` alias) | — | Delegated to the Python updater (`0.17.3`) in Lope v2.0.3 (`FR38`/`OQ-2`) until native `makakoo/lope` (`v2`) self-update / Homebrew distribution settles. Supports `--dry-run`, `--method`, `--host`, `--skip-install`, `--allow-dirty`. |
 | **Headroom** | — | `/lope-headroom` | Configure, install, verify, or troubleshoot Headroom MCP compression for Lope and Lope-installed agent hosts. |
 | **Help** | `lope docs` | `/lope-help` | Print the complete reference containing all modes, flags, and hard rules. |
 
@@ -69,7 +69,8 @@ These flags layer on top of the existing modes. They are **opt-in** — commands
 | `--brain-context QUERY` | `ask`, `review`, `pipe`, `negotiate`, `deliberate` | Pull `makakoo search QUERY` and prepend to the validator prompts. |
 | `--brain-budget N` | same as above | Approximate token budget for brain context (default 1200). |
 | `--brain-log` | same as above | Append a `[[Lope]]` / `[[Makakoo OS]]` bullet to today's Brain journal. |
-| `--version` / `-V` | top-level `lope` | Normalized to `lope version` — prints `lope 2.0.2 (compat 0.17.3)`. |
+| `--version` / `-V` | top-level `lope` | Normalized to `lope version` — prints `lope 2.0.3 (compat 0.17.3)`. |
+| `--no-discovery` | `ask`, `pipe`, `vote`, `compare`, `review`, `deliberate`, `negotiate`, `execute`, `implement`, `audit`, `flow run` | Exit `78` (`EX_CONFIG`) with a clear error instead of running first-run discovery when the effective validator roster is empty (also via `LOPE_NO_DISCOVERY=1`). |
 | `--consensus quorum` | `review` | Normalized to `review --consensus` (unsupported modes such as `unanimous` exit `2`). |
 | `--rounds N` | `negotiate` | Compatibility alias normalized to `--max-rounds N`. |
 
@@ -409,24 +410,26 @@ Security note: gate commands are project-authored shell commands and run with th
 
 `lope execute --gates [--gate-config PATH]` saves a baseline before execution, runs gates after each implementation attempt, includes the gate report in the quality-validation prompt, and downgrades a validator PASS to NEEDS_FIX when a required gate regresses. Default `lope execute` behavior is unchanged unless `--gates` is passed.
 
-### `lope team {list,enable,disable,add,remove,test}`
+### `lope team {list,enable,disable,add,remove,test,health,import-legacy-starter}`
 
-Manage the validator roster from the command line. Every edit is one call; no JSON file editing required. Built-in teammates (`claude`, `codex`, `opencode`, `gemini`, `aider`) are enabled by name; custom teammates use **subprocess** (any local CLI binary) or **HTTP** (any OpenAI-compatible or custom REST endpoint).
+Manage the validator roster from the command line. Every edit is one transactional, cross-process locked call (holding `<config>.lock` from load through atomic rename; set `LOPE_CONFIG_LOCK_TIMEOUT` in seconds to tune the default 10s lock wait, exiting `75` on timeout). Mutators classify existing config state (`missing | valid | invalid | unreadable`) and refuse before writing if an existing file is invalid or unreadable, leaving bytes untouched. Built-in teammates (`claude`, `codex`, `opencode`, `gemini`, `aider`) are enabled by name; custom teammates use **subprocess** (any local CLI binary) or **HTTP** (any OpenAI-compatible or custom REST endpoint).
 
 ```
-Usage: lope team {list,enable,disable,add,remove,test} ...
+Usage: lope team {list,enable,disable,add,remove,test,health,import-legacy-starter} ...
 ```
 
-**`lope team list`** (default if no subcommand) — show active validators with source tags (`(built-in)` / `(custom subprocess|http)` / `(auto)` / `(?)`), disabled providers, and installed built-ins that are available but inactive.
+**`lope team list [--json]`** (default if no subcommand) — show active validators with source tags (`(built-in)` / `(custom subprocess|http)` / `(auto)` / `(?)`), disabled custom providers, disabled built-in tombstones, and installed built-ins that are available and not disabled. Never invokes any provider. With `--json`, emits a versioned schema (`{"schema": 1, "configState": "missing"|"valid"|"invalid"|"unreadable", "configReason": ..., "legacyStarter": bool, "primary": ..., "active": [...], "disabled": [...], "available": [...]}`) with per-member `pathAvailable` kept separate from saved membership.
 
-**`lope team enable NAME...`** — turn on an existing built-in or saved custom teammate without redefining it.
+**`lope team import-legacy-starter`** — explicitly and losslessly convert the exact versionless legacy SleepBanana Desktop starter object (`primary`, `validators`, `parallel`, `timeout`, with no `version` or extra keys) into a v1 config, preserving members, primary, parallel mode, and timeout. Refuses already-v1 configs, missing files, unreadable files, and any other versionless JSON without modifying bytes.
+
+**`lope team enable NAME...`** — turn on an existing built-in or saved custom teammate without redefining it, clearing any persisted disabled tombstone for that ID.
 
 ```
 lope team enable codex opencode
 lope team enable codex opencode --primary codex
 ```
 
-**`lope team disable NAME...`** — remove validators from the active roster without deleting custom provider config.
+**`lope team disable NAME...`** — remove validators from the active roster without deleting custom provider config. Disabling a built-in or auto CLI persists its ID in `disabled` (a tombstone) so `team list` and `team list --json` distinguish it from never-selected CLIs and first-run discovery does not re-enroll it.
 
 ```
 lope team disable claude
@@ -566,7 +569,7 @@ Install or refresh host skills and commands across all 8 hosts (`claude`, `codex
 
 ### `lope update` / `lope upgrade`
 
-In Lope v2.0.2 (`FR38` / `OQ-2`), `update` and `upgrade` delegate to the Python helper (`0.17.3`) while native distribution for `makakoo/lope` (`v2` branch) settles. Supported flags remain `--dry-run`, `--method`, `--host <host>`, `--skip-install`, and `--allow-dirty`. For native Lope v2 binary upgrades from source, rebuild from the `v2` branch of `https://github.com/makakoo/lope` and reinstall `/usr/local/bin/lope`.
+In Lope v2.0.3 (`FR38` / `OQ-2`), `update` and `upgrade` delegate to the Python helper (`0.17.3`) while native distribution for `makakoo/lope` (`v2` branch) settles. Supported flags remain `--dry-run`, `--method`, `--host <host>`, `--skip-install`, and `--allow-dirty`. For native Lope v2 binary upgrades from source, rebuild from the `v2` branch of `https://github.com/makakoo/lope` and reinstall `/usr/local/bin/lope`.
 
 ```bash
 lope update --dry-run
@@ -577,7 +580,7 @@ lope upgrade                   # legacy alias
 
 ### `lope version` (and `lope --version` / `-V`)
 
-Prints `lope 2.0.2 (compat 0.17.3)`.
+Prints `lope 2.0.3 (compat 0.17.3)`.
 
 ### `lope docs`
 
@@ -692,8 +695,8 @@ Lope loads shared validator config with a 5-layer precedence chain, highest-wins
 1. **Command-line flags** — `--validators opencode,gemini --primary opencode --timeout 240`. Highest precedence. Zero persistence.
 2. **Environment variables** — `LOPE_VALIDATORS=opencode,gemini LOPE_PRIMARY=opencode`. Per-shell-session scope. Each terminal sets once, all `lope` calls in that shell inherit without touching any file.
 3. **Per-project config** — `./.lope/config.json` in the current working directory. Repo-scoped defaults. Fields not in the project file fall through to layer 4.
-4. **User global config** — `~/.lope/config.json`. Shared `version: 1` format preserved for Python rollback (`lope-py`). Written by `lope configure` / `lope team` and learned-adapter heals.
-5. **Built-in defaults** — empty validators, 480s timeout, parallel=True. Only visible when the user has never configured lope.
+4. **User global config** — `~/.lope/config.json`. Shared `version: 1` format preserved for Python rollback (`lope-py`). Written transactionally under `<config>.lock` by `lope configure` / `lope team` and learned-adapter heals; invalid or unreadable files are refused rather than overwritten.
+5. **Built-in defaults** — empty validators, 960s timeout (480s on initial team creation), parallel=True. Pass `--no-discovery` or set `LOPE_NO_DISCOVERY=1` to exit `78` instead of running first-run discovery when the effective validator list is empty.
 
 **Lope v2 runtime settings:** Optional Rust-only settings (such as cleanup budget, fail-open opt-in, and PTY/daemon options) live in `~/.lope/v2/config.toml` rather than mixing Rust-only keys into `config.json`.
 
@@ -824,16 +827,16 @@ Modes via `LOPE_CAVEMAN` env var:
 
 ## Install
 
-**Lope v2.0.2 native binary (macOS/Linux):**
+**Lope v2.0.3 native binary (macOS/Linux):**
 
-Lope v2 (`2.0.2`) runs as a single native Rust executable at `/usr/local/bin/lope`, built from the `v2` branch of `https://github.com/makakoo/lope`:
+Lope v2 (`2.0.3`) runs as a single native Rust executable at `/usr/local/bin/lope`, built from the `v2` branch of `https://github.com/makakoo/lope`:
 
 ```bash
 git clone -b v2 https://github.com/makakoo/lope.git
 cd lope
 cargo build --release -p lope-cli
 sudo install -m 0755 target/release/lope /usr/local/bin/lope
-lope --version                  # lope 2.0.2 (compat 0.17.3)
+lope --version                  # lope 2.0.3 (compat 0.17.3)
 lope install --host all         # or pick a host: claude, codex, gemini, ...
 lope configure
 lope docs

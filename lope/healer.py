@@ -35,7 +35,7 @@ import subprocess
 import time
 from typing import Any, List, Optional
 
-from .config import LearnedAdapter, LopeCfg, default_path, load, save
+from .config import LearnedAdapter, LopeCfg, default_path
 from .journal import append_event
 
 log = logging.getLogger("lope.healer")
@@ -302,19 +302,27 @@ class SelfHealer:
 
     def _persist(self, cli_name: str, adapter: LearnedAdapter) -> None:
         """Atomic-locked write of the learned adapter to ~/.lope/config.json."""
+        from .config import ConfigLockError, config_lock, load_state, save_unlocked
+
         path = default_path()
-        cfg = load(path)
-        if cfg is None:
-            # No global config yet — create a minimal one to hold the learned
-            # adapter. Users can run `lope configure` to fill in validators.
-            cfg = LopeCfg(
-                validators=[],
-                primary="",
-                timeout=480,
-                parallel=True,
-            )
-        cfg.learned_adapters[cli_name] = adapter
-        save(cfg, path)
+        try:
+            with config_lock(path):
+                res = load_state(path, retries=0)
+                if res.state == "missing":
+                    cfg = LopeCfg(
+                        validators=[],
+                        primary="",
+                        timeout=480,
+                        parallel=True,
+                    )
+                elif res.state == "valid" and res.cfg is not None:
+                    cfg = res.cfg
+                else:
+                    return
+                cfg.learned_adapters[cli_name] = adapter
+                save_unlocked(cfg, path)
+        except ConfigLockError:
+            return
 
 
 def _run_accounted_subprocess(

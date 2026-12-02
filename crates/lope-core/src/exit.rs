@@ -6,8 +6,10 @@ pub const FAILURE: i32 = 1;
 pub const USAGE: i32 = 2;
 /// Untrusted gate commands, or `--manual` without a TTY.
 pub const UNTRUSTED_OR_NO_TTY: i32 = 3;
-/// Run lock held.
+/// Run lock held or config lock timeout (EX_TEMPFAIL).
 pub const RUN_LOCK_HELD: i32 = 75;
+/// No validators configured when discovery is disabled (EX_CONFIG).
+pub const NO_VALIDATORS: i32 = 78;
 /// Run deadline exhausted, or installer timeout.
 pub const DEADLINE: i32 = 124;
 /// The interpreter exists but cannot be executed (shell convention).

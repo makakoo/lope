@@ -1,6 +1,7 @@
 //! `_ensure_config` + `_ensure_runtime` + `_command_runtime_scope` for
 //! native fan-out verbs.
 
+use super::Native;
 use clap::ArgMatches;
 use lope_core::config::{self, CliOverrides, LopeCfg};
 use lope_providers::budget::{Context, RunBudget};
@@ -51,20 +52,33 @@ pub fn overrides(m: &ArgMatches) -> CliOverrides {
     o
 }
 
-/// Resolve config + pool; None means "delegate" (first-run UX, unsupported
-/// providers, ...), with the reason.
-pub fn resolve(m: &ArgMatches) -> Result<(LopeCfg, Pool), String> {
+/// Whether first-run validator discovery is disabled via `--no-discovery` or `LOPE_NO_DISCOVERY=1`.
+pub fn no_discovery(m: &ArgMatches) -> bool {
+    flag(m, "--no-discovery") || lope_core::env::flag("LOPE_NO_DISCOVERY")
+}
+
+/// Resolve config + pool; `Err(Native::Exit(_))` terminates immediately (e.g.
+/// empty effective team under `--no-discovery` / `LOPE_NO_DISCOVERY=1`), while
+/// `Err(Native::Delegate(_))` hands back to Python (first-run UX, unsupported
+/// providers, ...).
+pub fn resolve(m: &ArgMatches) -> Result<(LopeCfg, Pool), Native> {
     if flag(m, "--respect-provider-timeout") {
         std::env::set_var("LOPE_RESPECT_PROVIDER_TIMEOUT", "1");
     }
     let cwd = std::env::current_dir().unwrap_or_default();
     let cfg = config::load_layered(&cwd, &|k| std::env::var(k).ok(), &overrides(m));
     if cfg.validators.is_empty() {
-        return Err("no validators configured (first-run flow)".into());
+        if no_discovery(m) {
+            eprintln!(
+                "ERROR: no validators configured (discovery disabled via --no-discovery / LOPE_NO_DISCOVERY). Enable one with `lope team enable <name>` or add one with `lope team add <name> ...`."
+            );
+            return Err(Native::Exit(lope_core::exit::NO_VALIDATORS));
+        }
+        return Err(Native::Delegate("no validators configured (first-run flow)".into()));
     }
     let pool = pool::build(&cfg);
     if !pool.unsupported.is_empty() {
-        return Err(pool.unsupported.join("; "));
+        return Err(Native::Delegate(pool.unsupported.join("; ")));
     }
     Ok((cfg, pool))
 }
@@ -125,7 +139,7 @@ pub fn start(mode: &str, cfg: &LopeCfg, machine_output: bool) -> Result<Scope, S
 pub fn finish(s: Scope, code: i32) -> i32 {
     let failed = code != 0;
     let mut code = code;
-    if failed && !matches!(code, 2 | 3 | 75 | 124) {
+    if failed && !matches!(code, 2 | 3 | 75 | 78 | 124) {
         let b = &s.ctx.budget;
         let reason = b.snapshot()["reason"].as_str().unwrap_or("").to_string();
         if (b.deadline.is_some() && b.remaining(false) <= 0.0) || reason.starts_with("run_budget_exhausted") {
