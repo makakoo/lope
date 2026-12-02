@@ -2,8 +2,8 @@
 
 use lope_engine::caveman::get_directive;
 use lope_engine::divide::{
-    assign_roles, build_role_prompt, pack_file_chunks, pack_hunk_chunks, parse_roles, split_diff_hunks, split_files,
-    DEFAULT_MAX_CHARS, DEFAULT_MAX_FILE_BYTES,
+    assign_roles, build_role_prompt, pack_file_chunks, pack_hunk_chunks, parse_roles,
+    split_diff_hunks, split_files, DEFAULT_MAX_CHARS, DEFAULT_MAX_FILE_BYTES,
 };
 use lope_engine::findings::{
     format_consensus_markdown, merge_findings, parse_findings, score_consensus, ConsensusLevel,
@@ -12,11 +12,13 @@ use lope_engine::minimality::{implementation_directive, resolve_review_focus, va
 use lope_engine::review::{build_consensus_report, render_report};
 use lope_engine::sarif;
 use lope_engine::synthesis::{
-    build_synthesis_prompt, format_synthesis, DEFAULT_SOURCE_BYTE_LIMIT, DEFAULT_TOTAL_PROMPT_BYTE_LIMIT,
+    build_synthesis_prompt, format_synthesis, DEFAULT_SOURCE_BYTE_LIMIT,
+    DEFAULT_TOTAL_PROMPT_BYTE_LIMIT,
 };
 use lope_engine::verdict_events::{classify_parse_error, record_verdict_event, ValidatorResult};
 use lope_engine::verdict_repair::{
-    build_repair_prompt, evaluate_repair_reply, parse_verdict_block, ParseErrorCategory, RepairStatus, VerdictStatus,
+    build_repair_prompt, evaluate_repair_reply, parse_verdict_block, ParseErrorCategory,
+    RepairStatus, VerdictStatus,
 };
 use lope_memory::LopeMemory;
 use serde_json::Value;
@@ -106,7 +108,10 @@ fn fr25_verdict_repair_and_events() {
         initial_parse_status: None,
         parse_error_category: None,
     };
-    assert_eq!(classify_parse_error(&vr), Some(ParseErrorCategory::MissingVerdictBlock));
+    assert_eq!(
+        classify_parse_error(&vr),
+        Some(ParseErrorCategory::MissingVerdictBlock)
+    );
 
     let prompt = build_repair_prompt(broken, "claude").unwrap();
     assert!(prompt.contains("VERDICT:"));

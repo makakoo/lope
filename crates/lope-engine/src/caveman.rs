@@ -12,7 +12,9 @@ Be concise. No filler or hedging. Keep technical precision. \
 Rationale = 2-3 sentences max.";
 
 pub fn get_directive() -> &'static str {
-    let m = std::env::var("LOPE_CAVEMAN").unwrap_or_else(|_| "full".into()).to_ascii_lowercase();
+    let m = std::env::var("LOPE_CAVEMAN")
+        .unwrap_or_else(|_| "full".into())
+        .to_ascii_lowercase();
     match m.as_str() {
         "off" => "",
         "lite" => CAVEMAN_LITE_DIRECTIVE,

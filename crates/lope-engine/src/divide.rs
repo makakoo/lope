@@ -12,10 +12,14 @@ pub const DEFAULT_MAX_CHARS: usize = 16_000;
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 256_000;
 
 const BINARY_EXTENSIONS: &[&str] = &[
-    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".ico", ".pdf", ".zip", ".gz", ".tgz", ".bz2", ".xz",
-    ".7z", ".rar", ".so", ".dylib", ".dll", ".a", ".o", ".obj", ".exe", ".woff", ".woff2", ".ttf", ".otf", ".eot",
-    ".mp3", ".mp4", ".mov", ".avi", ".webm", ".mkv", ".wav", ".flac", ".class", ".jar", ".whl", ".pyc", ".db",
-    ".sqlite", ".sqlite3", ".lock", ".bin", ".dat",
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".ico",
+    ".pdf", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
+    ".so", ".dylib", ".dll", ".a", ".o", ".obj", ".exe",
+    ".woff", ".woff2", ".ttf", ".otf", ".eot",
+    ".mp3", ".mp4", ".mov", ".avi", ".webm", ".mkv", ".wav", ".flac",
+    ".class", ".jar", ".whl", ".pyc",
+    ".db", ".sqlite", ".sqlite3", ".lock",
+    ".bin", ".dat",
 ];
 
 const SKIP_DIRECTORIES: &[&str] = &[
@@ -100,7 +104,13 @@ impl HunkChunk {
     }
 
     pub fn label(&self) -> String {
-        format!("{} (hunk {}: new lines {}-{})", self.path, self.hunk_index + 1, self.new_start, self.new_end())
+        format!(
+            "{} (hunk {}: new lines {}-{})",
+            self.path,
+            self.hunk_index + 1,
+            self.new_start,
+            self.new_end()
+        )
     }
 
     pub fn to_dict(&self) -> Value {
@@ -162,7 +172,10 @@ pub fn split_files(
     max_file_bytes: u64,
 ) -> std::io::Result<(Vec<FileChunk>, Vec<SkippedFile>)> {
     if !target.exists() {
-        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, target.display().to_string()));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            target.display().to_string(),
+        ));
     }
 
     let binary_exts: HashSet<&str> = BINARY_EXTENSIONS.iter().copied().collect();
@@ -186,7 +199,11 @@ pub fn split_files(
         let meta = match std::fs::metadata(&path) {
             Ok(m) => m,
             Err(exc) => {
-                skipped.push(SkippedFile { path: rel, reason: "unreadable".into(), detail: exc.to_string() });
+                skipped.push(SkippedFile {
+                    path: rel,
+                    reason: "unreadable".into(),
+                    detail: exc.to_string(),
+                });
                 continue;
             }
         };
@@ -206,21 +223,37 @@ pub fn split_files(
             .map(|e| format!(".{}", e.to_ascii_lowercase()))
             .unwrap_or_default();
         if binary_exts.contains(suffix.as_str()) {
-            let orig_suffix = path.extension().and_then(|e| e.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
-            skipped.push(SkippedFile { path: rel, reason: "binary".into(), detail: orig_suffix });
+            let orig_suffix = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| format!(".{e}"))
+                .unwrap_or_default();
+            skipped.push(SkippedFile {
+                path: rel,
+                reason: "binary".into(),
+                detail: orig_suffix,
+            });
             continue;
         }
 
         let raw = match std::fs::read(&path) {
             Ok(b) => b,
             Err(exc) => {
-                skipped.push(SkippedFile { path: rel, reason: "unreadable".into(), detail: exc.to_string() });
+                skipped.push(SkippedFile {
+                    path: rel,
+                    reason: "unreadable".into(),
+                    detail: exc.to_string(),
+                });
                 continue;
             }
         };
 
         if raw.contains(&0) {
-            skipped.push(SkippedFile { path: rel, reason: "binary".into(), detail: "NUL byte".into() });
+            skipped.push(SkippedFile {
+                path: rel,
+                reason: "binary".into(),
+                detail: "NUL byte".into(),
+            });
             continue;
         }
 
@@ -457,7 +490,15 @@ pub fn split_diff_hunks(text: &str) -> Vec<HunkChunk> {
         let idx = *hunk_index_per_file.get(cp).unwrap_or(&0);
         let joined = hunk_lines.join("\n");
         let content = format!("{}\n", joined.trim_end_matches('\n'));
-        out.push(HunkChunk { path: cp.clone(), hunk_index: idx, content, new_start, new_lines, old_start, old_lines });
+        out.push(HunkChunk {
+            path: cp.clone(),
+            hunk_index: idx,
+            content,
+            new_start,
+            new_lines,
+            old_start,
+            old_lines,
+        });
         hunk_index_per_file.insert(cp.clone(), idx + 1);
         hunk_lines.clear();
         *in_hunk = false;
@@ -627,7 +668,12 @@ pub fn get_role(name: &str) -> Result<RoleLens, String> {
         .iter()
         .find(|r| r.name == canonical)
         .cloned()
-        .ok_or_else(|| format!("Unknown role lens: {name:?}. Available: {}", list_roles().join(", ")))
+        .ok_or_else(|| {
+            format!(
+                "Unknown role lens: {name:?}. Available: {}",
+                list_roles().join(", ")
+            )
+        })
 }
 
 pub fn parse_roles(spec: &str) -> Result<Vec<RoleLens>, String> {

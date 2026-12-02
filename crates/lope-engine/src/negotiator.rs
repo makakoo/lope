@@ -2,7 +2,8 @@
 
 use crate::caveman::get_directive as caveman_directive;
 use crate::models::{
-    domain_config, EscalationRequired, Phase, PhaseVerdict, Proposal, Round, SprintDoc, VerdictStatus,
+    domain_config, EscalationRequired, Phase, PhaseVerdict, Proposal, Round, SprintDoc,
+    VerdictStatus,
 };
 use crate::pool_validate::pool_validate;
 use lope_providers::budget::Context;
@@ -36,7 +37,11 @@ fn require_bounded_text(label: &str, text: &str, limit: usize) -> Result<String,
 
 pub fn negotiator_system_prompt(domain: &str) -> String {
     let dc = domain_config(domain);
-    let domain_line = if domain != "engineering" { format!("\n  - **Domain:** {domain}") } else { String::new() };
+    let domain_line = if domain != "engineering" {
+        format!("\n  - **Domain:** {domain}")
+    } else {
+        String::new()
+    };
     format!(
         concat!(
             "You are a {} drafting a sprint proposal.\n\n",
@@ -102,7 +107,11 @@ pub fn build_negotiation_validator_prompt(
     evidence_brief: &str,
 ) -> String {
     let caveman = caveman_directive();
-    let brief = if evidence_brief.is_empty() { "(none provided)" } else { evidence_brief };
+    let brief = if evidence_brief.is_empty() {
+        "(none provided)"
+    } else {
+        evidence_brief
+    };
     format!(
         concat!(
             "{}\n\n",
@@ -141,7 +150,11 @@ pub fn build_validator_prompt(doc: &SprintDoc, phase: &Phase, domain: &str) -> S
         if items.is_empty() {
             "(none)".to_string()
         } else {
-            items.iter().map(|c| format!("- {c}")).collect::<Vec<_>>().join("\n")
+            items
+                .iter()
+                .map(|c| format!("- {c}"))
+                .collect::<Vec<_>>()
+                .join("\n")
         }
     };
     format!(
@@ -194,10 +207,16 @@ fn count_prose_ellipsis(prose: &str) -> usize {
     let mut i = 0usize;
     while i + 3 <= bytes.len() {
         if &bytes[i..i + 3] == b"..." {
-            let prev_ok =
-                i == 0 || !prose[..i].chars().next_back().is_some_and(|c| c == '.' || c.is_alphanumeric() || c == '_');
+            let prev_ok = i == 0
+                || !prose[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c == '.' || c.is_alphanumeric() || c == '_');
             let next_ok = i + 3 == bytes.len()
-                || !prose[i + 3..].chars().next().is_some_and(|c| c == '.' || c.is_alphanumeric() || c == '_');
+                || !prose[i + 3..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c == '.' || c.is_alphanumeric() || c == '_');
             if prev_ok && next_ok {
                 count += 1;
             }
@@ -210,8 +229,14 @@ fn count_prose_ellipsis(prose: &str) -> usize {
 }
 
 fn has_nonempty_list(body: &str, candidate_labels: &[&str]) -> bool {
-    let escaped: Vec<String> = candidate_labels.iter().map(|l| regex::escape(l)).collect();
-    let pat = format!(r"(?im)^\s*\*\*(?:{})\*?\*?\s*:?\s*\*?\*?[ \t]*\n", escaped.join("|"));
+    let escaped: Vec<String> = candidate_labels
+        .iter()
+        .map(|l| regex::escape(l))
+        .collect();
+    let pat = format!(
+        r"(?im)^\s*\*\*(?:{})\*?\*?\s*:?\s*\*?\*?[ \t]*\n",
+        escaped.join("|")
+    );
     let Ok(re) = Regex::new(&pat) else {
         return false;
     };
@@ -247,7 +272,10 @@ pub fn lint_proposal_text(text: &str) -> Vec<String> {
     let mut errors = Vec::new();
 
     for m in placeholder_re.find_iter(&prose) {
-        errors.push(format!("placeholder token {} — replace with concrete content", py_repr_str(m.as_str())));
+        errors.push(format!(
+            "placeholder token {} — replace with concrete content",
+            py_repr_str(m.as_str())
+        ));
         if errors.len() >= 5 {
             break;
         }
@@ -255,18 +283,24 @@ pub fn lint_proposal_text(text: &str) -> Vec<String> {
 
     let ellipsis_count = count_prose_ellipsis(&prose);
     if ellipsis_count > 0 {
-        errors.push(format!("{ellipsis_count} prose ellipsis token(s) '...' — write out the steps, do not trail off"));
+        errors.push(format!(
+            "{ellipsis_count} prose ellipsis token(s) '...' — write out the steps, do not trail off"
+        ));
     }
 
     let matches: Vec<_> = phase_re.find_iter(text).collect();
     if matches.is_empty() {
-        errors.push("no `### Phase N:` blocks found — sprint doc must have 3-5 numbered phases".to_string());
+        errors.push(
+            "no `### Phase N:` blocks found — sprint doc must have 3-5 numbered phases".to_string(),
+        );
         return errors;
     }
 
     for (i, m) in matches.iter().enumerate() {
         let start = m.end();
-        let end = matches.get(i + 1).map_or(text.len(), |next| next.start());
+        let end = matches
+            .get(i + 1)
+            .map_or(text.len(), |next| next.start());
         let body = &text[start..end];
         let index = i + 1;
 
@@ -275,15 +309,25 @@ pub fn lint_proposal_text(text: &str) -> Vec<String> {
             Some(cap) => {
                 let goal_text = cap[1].trim().trim_end_matches('*').trim();
                 if goal_text.split_whitespace().count() < 2 {
-                    errors.push(format!("phase {index}: goal too short: {}", py_repr_str(goal_text)));
+                    errors.push(format!(
+                        "phase {index}: goal too short: {}",
+                        py_repr_str(goal_text)
+                    ));
                 }
             }
         }
         if !has_nonempty_list(body, &["artifacts", "files", "deliverables"]) {
-            errors.push(format!("phase {index}: needs a non-empty **Artifacts/Files/Deliverables:** bullet list"));
+            errors.push(format!(
+                "phase {index}: needs a non-empty **Artifacts/Files/Deliverables:** bullet list"
+            ));
         }
-        if !has_nonempty_list(body, &["checks", "tests", "success metrics", "validation criteria"]) {
-            errors.push(format!("phase {index}: needs a non-empty **Checks/Tests/Success Metrics:** bullet list"));
+        if !has_nonempty_list(
+            body,
+            &["checks", "tests", "success metrics", "validation criteria"],
+        ) {
+            errors.push(format!(
+                "phase {index}: needs a non-empty **Checks/Tests/Success Metrics:** bullet list"
+            ));
         }
         if errors.len() >= 10 {
             errors.push("(truncated at 10 errors; more phases unchecked)".to_string());
@@ -295,7 +339,11 @@ pub fn lint_proposal_text(text: &str) -> Vec<String> {
 }
 
 fn render_lint_feedback(errors: &[String]) -> String {
-    let bullets = errors.iter().map(|e| format!("  - {e}")).collect::<Vec<_>>().join("\n");
+    let bullets = errors
+        .iter()
+        .map(|e| format!("  - {e}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     format!(
         "--- DRAFT LINT FAILED — FIX BEFORE VALIDATOR REVIEW ---\n\
 Your previous draft failed the pre-validation lint with these issues:\n\
@@ -312,10 +360,18 @@ fn render_refinement_suffix(verdict: &PhaseVerdict, prior_round: usize) -> Strin
     let fix_block = if verdict.required_fixes.is_empty() {
         "  (none listed; improve rigor generally)".to_string()
     } else {
-        verdict.required_fixes.iter().map(|f| format!("  - {f}")).collect::<Vec<_>>().join("\n")
+        verdict
+            .required_fixes
+            .iter()
+            .map(|f| format!("  - {f}"))
+            .collect::<Vec<_>>()
+            .join("\n")
     };
-    let rationale =
-        if verdict.rationale.trim().is_empty() { "(no rationale provided)" } else { verdict.rationale.as_str() };
+    let rationale = if verdict.rationale.trim().is_empty() {
+        "(no rationale provided)"
+    } else {
+        verdict.rationale.as_str()
+    };
     format!(
         "\n--- VALIDATOR FEEDBACK (round {prior_round}) ---\n\
 status: {} (conf={:.2})\n\
@@ -354,10 +410,16 @@ pub fn lint_proposal(doc: &SprintDoc) -> Vec<String> {
             errors.push(format!("phase {} ({}) missing **Criteria:**", p.index, p.name));
         }
         if p.artifacts.is_empty() {
-            errors.push(format!("phase {} ({}) missing deliverables/files", p.index, p.name));
+            errors.push(format!(
+                "phase {} ({}) missing deliverables/files",
+                p.index, p.name
+            ));
         }
         if p.checks.is_empty() {
-            errors.push(format!("phase {} ({}) missing checks/tests", p.index, p.name));
+            errors.push(format!(
+                "phase {} ({}) missing checks/tests",
+                p.index, p.name
+            ));
         }
     }
     errors
@@ -407,17 +469,36 @@ impl Negotiator {
         Ok(chain)
     }
 
-    fn call_drafter(&mut self, system: &str, user: &str, ctx: Option<&Context>) -> Result<String, String> {
+    fn call_drafter(
+        &mut self,
+        system: &str,
+        user: &str,
+        ctx: Option<&Context>,
+    ) -> Result<String, String> {
         let combined = format!("{system}\n\n{user}");
         let chain = self.drafter_chain()?;
         let mut errors = Vec::new();
         let mut last_err_msg = String::new();
         for (idx, drafter) in chain.iter().enumerate() {
             if idx > 0 {
-                let reason = if last_err_msg.is_empty() { String::new() } else { format!(" ({last_err_msg})") };
-                println!("[drafter fallback] {} failed{reason}; trying {}...", chain[idx - 1].name(), drafter.name());
+                let reason = if last_err_msg.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({last_err_msg})")
+                };
+                println!(
+                    "[drafter fallback] {} failed{reason}; trying {}...",
+                    chain[idx - 1].name(),
+                    drafter.name()
+                );
             }
-            match invoke_generate(drafter.as_ref(), &combined, self.timeout_seconds, ctx, Some("negotiate_draft")) {
+            match invoke_generate(
+                drafter.as_ref(),
+                &combined,
+                self.timeout_seconds,
+                ctx,
+                Some("negotiate_draft"),
+            ) {
                 Ok(out) => return Ok(out),
                 Err(e) => {
                     let mut msg = e.to_string();
@@ -448,8 +529,15 @@ impl Negotiator {
                 }
             }
         }
-        let summary = errors.iter().map(|e| format!("    - {e}")).collect::<Vec<_>>().join("\n");
-        Err(format!("All {} drafters in the pool failed:\n{summary}", chain.len()))
+        let summary = errors
+            .iter()
+            .map(|e| format!("    - {e}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Err(format!(
+            "All {} drafters in the pool failed:\n{summary}",
+            chain.len()
+        ))
     }
 
     fn llm_and_lint(
@@ -459,7 +547,10 @@ impl Negotiator {
         round_number: usize,
         ctx: Option<&Context>,
     ) -> Result<String, String> {
-        if std::env::var("LOPE_LINT").map(|v| v.eq_ignore_ascii_case("off")).unwrap_or(false) {
+        if std::env::var("LOPE_LINT")
+            .map(|v| v.eq_ignore_ascii_case("off"))
+            .unwrap_or(false)
+        {
             return self.call_drafter(system, user, ctx);
         }
         let max_lint_retries = 2usize;
@@ -486,13 +577,29 @@ impl Negotiator {
         Ok(last_text)
     }
 
-    pub fn propose(&mut self, goal: &str, context: &str, ctx: Option<&Context>) -> Result<Proposal, String> {
-        self.evidence_brief = require_bounded_text("original evidence brief", context, EVIDENCE_BRIEF_MAX_BYTES)?;
+    pub fn propose(
+        &mut self,
+        goal: &str,
+        context: &str,
+        ctx: Option<&Context>,
+    ) -> Result<Proposal, String> {
+        self.evidence_brief =
+            require_bounded_text("original evidence brief", context, EVIDENCE_BRIEF_MAX_BYTES)?;
         let system = negotiator_system_prompt(&self.domain);
         let user = build_user_prompt(goal, &self.evidence_brief);
         let text = self.llm_and_lint(&system, &user, 1, ctx)?;
-        self.rounds.push(Round { number: 1, proposer: "drafter".to_string(), text: text.clone(), verdict: None });
-        Ok(Proposal { round_number: 1, goal: goal.to_string(), text, prior_feedback: String::new() })
+        self.rounds.push(Round {
+            number: 1,
+            proposer: "drafter".to_string(),
+            text: text.clone(),
+            verdict: None,
+        });
+        Ok(Proposal {
+            round_number: 1,
+            goal: goal.to_string(),
+            text,
+            prior_feedback: String::new(),
+        })
     }
 
     pub fn refine(
@@ -504,7 +611,8 @@ impl Negotiator {
         if verdict.status == VerdictStatus::Pass {
             return Ok(previous.clone());
         }
-        let prior = require_bounded_text("previous proposal", &previous.text, PROPOSAL_MAX_BYTES)?;
+        let prior =
+            require_bounded_text("previous proposal", &previous.text, PROPOSAL_MAX_BYTES)?;
         let next_round = previous.round_number + 1;
         let system = negotiator_system_prompt(&self.domain);
         let suffix = render_refinement_suffix(verdict, previous.round_number);
@@ -548,8 +656,11 @@ impl Negotiator {
             );
             let res = pool_validate(&self.pool, &vprompt, self.timeout_seconds, ctx, "provider");
             let verdict = res.verdict.clone();
-            let round_text =
-                if res.raw_response.is_empty() { verdict.rationale.clone() } else { res.raw_response.clone() };
+            let round_text = if res.raw_response.is_empty() {
+                verdict.rationale.clone()
+            } else {
+                res.raw_response.clone()
+            };
             self.rounds.push(Round {
                 number: round_idx,
                 proposer: "validator".to_string(),
@@ -575,7 +686,11 @@ impl Negotiator {
                     }));
                 }
                 VerdictStatus::InfraError | VerdictStatus::Inconclusive => {
-                    let msg = if res.error.is_empty() { verdict.rationale.as_str() } else { res.error.as_str() };
+                    let msg = if res.error.is_empty() {
+                        verdict.rationale.as_str()
+                    } else {
+                        res.error.as_str()
+                    };
                     return Ok(ConvergenceOutcome::Escalated(EscalationRequired {
                         reason: format!("validator infra error: {msg}"),
                         phase_index: 0,
@@ -587,7 +702,10 @@ impl Negotiator {
                 VerdictStatus::NeedsFix => {
                     if round_idx >= self.max_rounds_per_phase {
                         return Ok(ConvergenceOutcome::Escalated(EscalationRequired {
-                            reason: format!("{} NEEDS_FIX rounds exhausted without PASS", self.max_rounds_per_phase),
+                            reason: format!(
+                                "{} NEEDS_FIX rounds exhausted without PASS",
+                                self.max_rounds_per_phase
+                            ),
                             phase_index: 0,
                             phase_name: format!("negotiation-round-{round_idx}"),
                             rounds: self.rounds.clone(),

@@ -106,12 +106,16 @@ pub fn parse_curl(curl_str: &str) -> Result<ParsedCurl, String> {
         return Err("empty curl string".into());
     }
     let cleaned = preclean(curl_str);
-    let tokens = shlex_split_strict(&cleaned).map_err(|e| format!("could not parse curl — unclosed quote? ({e})"))?;
+    let tokens = shlex_split_strict(&cleaned)
+        .map_err(|e| format!("could not parse curl — unclosed quote? ({e})"))?;
     if tokens.is_empty() {
         return Err("no tokens in curl string".into());
     }
     if tokens[0] != "curl" {
-        return Err(format!("expected a curl command; got {} as the first token", py_repr_str(&tokens[0])));
+        return Err(format!(
+            "expected a curl command; got {} as the first token",
+            py_repr_str(&tokens[0])
+        ));
     }
 
     let mut url: Option<String> = None;
@@ -140,7 +144,10 @@ pub fn parse_curl(curl_str: &str) -> Result<ParsedCurl, String> {
         if matches!(t, "-H" | "--header") {
             let header_val = need_arg(t, &mut i)?;
             let Some((k, v)) = header_val.split_once(':') else {
-                return Err(format!("malformed header {} — expected `Name: value`", py_repr_str(&header_val)));
+                return Err(format!(
+                    "malformed header {} — expected `Name: value`",
+                    py_repr_str(&header_val)
+                ));
             };
             let k_str = k.trim().to_string();
             let v_str = v.trim().to_string();
@@ -151,10 +158,15 @@ pub fn parse_curl(curl_str: &str) -> Result<ParsedCurl, String> {
             }
             continue;
         }
-        if matches!(t, "-d" | "--data" | "--data-raw" | "--data-ascii" | "--data-urlencode") {
+        if matches!(
+            t,
+            "-d" | "--data" | "--data-raw" | "--data-ascii" | "--data-urlencode"
+        ) {
             let val = need_arg(t, &mut i)?;
             if val.starts_with('@') {
-                return Err(format!("{t} @file is not supported — paste the body inline instead"));
+                return Err(format!(
+                    "{t} @file is not supported — paste the body inline instead"
+                ));
             }
             data = Some(val);
             continue;
@@ -235,17 +247,34 @@ pub fn parse_curl(curl_str: &str) -> Result<ParsedCurl, String> {
     let Some(url) = url else {
         return Err("no URL found in curl command".into());
     };
-    let method = method.unwrap_or_else(|| if data.is_some() { "POST".into() } else { "GET".into() });
+    let method = method.unwrap_or_else(|| {
+        if data.is_some() {
+            "POST".into()
+        } else {
+            "GET".into()
+        }
+    });
     if !method.eq_ignore_ascii_case("POST") {
         return Err(format!(
             "only POST is supported for chat endpoints (got {method}). Pass the body with -d/--data or use a different provider type."
         ));
     }
 
-    Ok(ParsedCurl { url, method: "POST".into(), headers, data })
+    Ok(ParsedCurl {
+        url,
+        method: "POST".into(),
+        headers,
+        data,
+    })
 }
 
-const CREDENTIAL_HEADERS: &[&str] = &["authorization", "x-api-key", "api-key", "x-auth-token", "x-access-token"];
+const CREDENTIAL_HEADERS: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "x-access-token",
+];
 
 fn header_has_literal_credential(header_key: &str, header_val: &str) -> bool {
     if header_val.contains("${") {
@@ -273,7 +302,10 @@ fn extract_hostname(url: &str) -> String {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority.rsplit('@').next().unwrap_or(authority);
     let host = if host_port.starts_with('[') {
-        host_port.split_once(']').map(|(h, _)| &h[1..]).unwrap_or(host_port)
+        host_port
+            .split_once(']')
+            .map(|(h, _)| &h[1..])
+            .unwrap_or(host_port)
     } else {
         host_port.split(':').next().unwrap_or(host_port)
     };
@@ -285,12 +317,21 @@ pub fn suggest_env_name(url: &str) -> String {
     let host = extract_hostname(url);
     let parts: Vec<&str> = host
         .split('.')
-        .filter(|p| !p.is_empty() && *p != "api" && *p != "www" && !p.chars().all(|c| c.is_ascii_digit()))
+        .filter(|p| {
+            !p.is_empty()
+                && *p != "api"
+                && *p != "www"
+                && !p.chars().all(|c| c.is_ascii_digit())
+        })
         .collect();
     if parts.is_empty() {
         return "API_KEY".into();
     }
-    let candidate_parts = if parts.len() > 1 { &parts[..parts.len() - 1] } else { &parts[..] };
+    let candidate_parts = if parts.len() > 1 {
+        &parts[..parts.len() - 1]
+    } else {
+        &parts[..]
+    };
     for seg in candidate_parts {
         if seg.len() >= 3 {
             return format!("{}_API_KEY", seg.to_ascii_uppercase());
@@ -335,7 +376,9 @@ fn inject_prompt_placeholder(body: &Value) -> (Value, bool) {
 
 pub fn infer_response_path(url: &str, headers: &[(String, String)]) -> String {
     let host_lower = url.to_ascii_lowercase();
-    let has_anthropic_ver = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("anthropic-version"));
+    let has_anthropic_ver = headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("anthropic-version"));
     if host_lower.contains("anthropic") || has_anthropic_ver {
         return "content.0.text".into();
     }

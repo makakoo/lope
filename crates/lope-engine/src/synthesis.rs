@@ -8,8 +8,12 @@ use lope_providers::invocation::invoke_generate;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub const REQUIRED_SECTIONS: [&str; 4] =
-    ["## Consensus", "## Disagreements", "## Highest-risk item", "## Recommended action"];
+pub const REQUIRED_SECTIONS: [&str; 4] = [
+    "## Consensus",
+    "## Disagreements",
+    "## Highest-risk item",
+    "## Recommended action",
+];
 
 pub const OPTIONAL_SECTIONS: [&str; 1] = ["## Follow-up questions"];
 
@@ -36,7 +40,11 @@ pub fn anon_label(index: usize) -> String {
     }
     let first = (index / 26) - 1;
     let second = index % 26;
-    format!("Response {}{}", (b'A' + (first % 26) as u8) as char, (b'A' + second as u8) as char)
+    format!(
+        "Response {}{}",
+        (b'A' + (first % 26) as u8) as char,
+        (b'A' + second as u8) as char
+    )
 }
 
 pub fn truncate_utf8(text: &str, limit: usize) -> (String, usize) {
@@ -54,7 +62,11 @@ pub fn truncate_utf8(text: &str, limit: usize) -> (String, usize) {
     }
     let head_text = std::str::from_utf8(&raw[..head_end]).unwrap_or("");
 
-    let mut tail_start = if tail_size == 0 { raw.len() } else { raw.len().saturating_sub(tail_size) };
+    let mut tail_start = if tail_size == 0 {
+        raw.len()
+    } else {
+        raw.len().saturating_sub(tail_size)
+    };
     while tail_start < raw.len() && std::str::from_utf8(&raw[tail_start..]).is_err() {
         tail_start += 1;
     }
@@ -81,7 +93,11 @@ where
     let detected = if f.detected_by.is_empty() {
         "—".to_string()
     } else {
-        f.detected_by.iter().map(|d| mapper(d)).collect::<Vec<_>>().join(", ")
+        f.detected_by
+            .iter()
+            .map(|d| mapper(d))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     format!(
         "- [{}] [{}] {location} — {} (consensus {:.2}, agreement {}/{}, detected_by: {detected})",
@@ -113,7 +129,11 @@ fn build_anonymizer(
             }
         }
     }
-    ordered.into_iter().enumerate().map(|(i, n)| (n, anon_label(i))).collect()
+    ordered
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| (n, anon_label(i)))
+        .collect()
 }
 
 pub fn build_synthesis_prompt(
@@ -128,7 +148,11 @@ pub fn build_synthesis_prompt(
     let src_limit = source_byte_limit.clamp(1024, HARD_SOURCE_BYTE_LIMIT);
     let tot_limit = total_byte_limit.clamp(16 * 1024, HARD_TOTAL_PROMPT_BYTE_LIMIT);
     let raw_task = redact_text(task).trim().to_string();
-    let task_in = if raw_task.is_empty() { "(no task description provided)".to_string() } else { raw_task };
+    let task_in = if raw_task.is_empty() {
+        "(no task description provided)".to_string()
+    } else {
+        raw_task
+    };
     let (task_text, task_omitted) = truncate_utf8(&task_in, 32 * 1024);
     if task_omitted > 0 {
         truncation_log.push(json!({
@@ -154,7 +178,11 @@ pub fn build_synthesis_prompt(
         let safe_answer = redact_text(answer).trim().to_string();
         let (trunc_ans, omitted) = truncate_utf8(&safe_answer, src_limit);
         if omitted > 0 {
-            let src_name = if safe_name.is_empty() { "unknown" } else { &safe_name };
+            let src_name = if safe_name.is_empty() {
+                "unknown"
+            } else {
+                &safe_name
+            };
             truncation_log.push(json!({
                 "source": src_name,
                 "omitted_bytes": omitted,
@@ -168,14 +196,23 @@ pub fn build_synthesis_prompt(
         .iter()
         .filter_map(|(name, _, err)| {
             let e = err.as_ref()?;
-            Some((redact_text(name).trim().to_string(), redact_text(e).trim().to_string()))
+            Some((
+                redact_text(name).trim().to_string(),
+                redact_text(e).trim().to_string(),
+            ))
         })
         .collect();
 
-    let anon_map = if anonymous { Some(build_anonymizer(responses, structured_findings)) } else { None };
+    let anon_map = if anonymous {
+        Some(build_anonymizer(responses, structured_findings))
+    } else {
+        None
+    };
     let label_of = |name: &str| -> String {
         if let Some(m) = &anon_map {
-            m.get(name).cloned().unwrap_or_else(|| "Response ?".into())
+            m.get(name)
+                .cloned()
+                .unwrap_or_else(|| "Response ?".into())
         } else if name.is_empty() {
             "unknown".into()
         } else {
@@ -184,7 +221,10 @@ pub fn build_synthesis_prompt(
     };
 
     if let Some(sfs) = structured_findings {
-        parts.push(format!("Consensus findings (already deduped + ranked across {} validators):", responses.len()));
+        parts.push(format!(
+            "Consensus findings (already deduped + ranked across {} validators):",
+            responses.len()
+        ));
         if sfs.is_empty() {
             parts.push("- (no findings parsed by the consensus pipeline)".into());
         } else {
@@ -192,7 +232,8 @@ pub fn build_synthesis_prompt(
             let mut used = 0usize;
             for (index, f) in sfs.iter().enumerate() {
                 let raw_line = redact_text(&format_finding_line(f, &label_of));
-                let (line, mut omitted) = truncate_utf8(&raw_line, findings_budget.min(8 * 1024));
+                let (line, mut omitted) =
+                    truncate_utf8(&raw_line, findings_budget.min(8 * 1024));
                 let encoded = line.len() + 1;
                 if used + encoded > findings_budget {
                     let remaining = findings_budget.saturating_sub(used);
@@ -201,8 +242,10 @@ pub fn build_synthesis_prompt(
                         parts.push(l2);
                         omitted += extra;
                     }
-                    let rest_bytes: usize =
-                        sfs[index + 1..].iter().map(|r| format_finding_line(r, |x| x.to_string()).len()).sum();
+                    let rest_bytes: usize = sfs[index + 1..]
+                        .iter()
+                        .map(|r| format_finding_line(r, |x| x.to_string()).len())
+                        .sum();
                     truncation_log.push(json!({
                         "source": format!("structured_findings[{index}]"),
                         "omitted_bytes": omitted + rest_bytes,
@@ -224,7 +267,11 @@ pub fn build_synthesis_prompt(
         parts.push(String::new());
         if !successes.is_empty() {
             let label_kind = if anonymous { "responses" } else { "validators" };
-            let names = successes.iter().map(|(n, _)| label_of(n)).collect::<Vec<_>>().join(", ");
+            let names = successes
+                .iter()
+                .map(|(n, _)| label_of(n))
+                .collect::<Vec<_>>()
+                .join(", ");
             parts.push(format!("Source {label_kind}: {names}"));
             parts.push(String::new());
         }
@@ -245,7 +292,11 @@ pub fn build_synthesis_prompt(
     if !errors.is_empty() {
         parts.push("Validator errors (these validators did NOT contribute opinions):".into());
         for (name, err) in &errors {
-            let e_str = if err.is_empty() { "(empty error)" } else { err.as_str() };
+            let e_str = if err.is_empty() {
+                "(empty error)"
+            } else {
+                err.as_str()
+            };
             parts.push(format!("- {}: {e_str}", label_of(name)));
         }
         parts.push(String::new());
@@ -256,7 +307,9 @@ pub fn build_synthesis_prompt(
         parts.push(s.into());
     }
     for opt in OPTIONAL_SECTIONS {
-        parts.push(format!("{opt}   (only if blocking decisions need clarification)"));
+        parts.push(format!(
+            "{opt}   (only if blocking decisions need clarification)"
+        ));
     }
     parts.extend([
         String::new(),
@@ -269,8 +322,9 @@ pub fn build_synthesis_prompt(
         "- If validators errored, acknowledge the gap; do not fabricate their position.".into(),
     ]);
     if anonymous {
-        parts
-            .push("- Refer to sources only by Response A/B/C labels. Do not infer or guess validator identity.".into());
+        parts.push(
+            "- Refer to sources only by Response A/B/C labels. Do not infer or guess validator identity.".into(),
+        );
     }
 
     let mut prompt = format!("{}\n", parts.join("\n").trim_end());
@@ -315,7 +369,13 @@ pub fn run_synthesis(
                     truncations,
                 }
             } else {
-                SynthesisResult { ok: true, text: redacted, error: String::new(), primary: name, truncations }
+                SynthesisResult {
+                    ok: true,
+                    text: redacted,
+                    error: String::new(),
+                    primary: name,
+                    truncations,
+                }
             }
         }
         Err(e) => SynthesisResult {
@@ -333,13 +393,24 @@ pub fn format_synthesis(result: &SynthesisResult, machine_json: bool) -> String 
         return result.text.clone();
     }
     if !result.ok {
-        let err = if result.error.is_empty() { "unknown error" } else { &result.error };
+        let err = if result.error.is_empty() {
+            "unknown error"
+        } else {
+            &result.error
+        };
         return format!("━━━ synthesis ━━━\n[synthesis unavailable: {err}]\n");
     }
-    let prim = if result.primary.is_empty() { "primary" } else { &result.primary };
+    let prim = if result.primary.is_empty() {
+        "primary"
+    } else {
+        &result.primary
+    };
     let header = format!("━━━ synthesis ({prim}) ━━━");
     let trunc_note = if !result.truncations.is_empty() {
-        format!("[bounded input: {} source truncation(s)]\n", result.truncations.len())
+        format!(
+            "[bounded input: {} source truncation(s)]\n",
+            result.truncations.len()
+        )
     } else {
         String::new()
     };

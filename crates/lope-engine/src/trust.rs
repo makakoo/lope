@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 const TRUTHY: &[&str] = &["1", "true", "yes", "on"];
 
 fn truthy_env(name: &str) -> bool {
-    std::env::var(name).ok().map(|v| TRUTHY.contains(&v.trim().to_ascii_lowercase().as_str())).unwrap_or(false)
+    std::env::var(name)
+        .ok()
+        .map(|v| TRUTHY.contains(&v.trim().to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
 }
 
 pub fn lope_home() -> PathBuf {
@@ -50,7 +53,10 @@ fn load_store() -> Map<String, Value> {
 }
 
 fn canonical_root(root: &Path) -> String {
-    fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()).display().to_string()
+    fs::canonicalize(root)
+        .unwrap_or_else(|_| root.to_path_buf())
+        .display()
+        .to_string()
 }
 
 pub fn is_trusted(root: &Path, digest: &str) -> bool {
@@ -77,10 +83,17 @@ pub fn record_trust(root: &Path, digest: &str) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(path, pyjson::dumps(&Value::Object(store), &Opts::pretty_sorted()));
+    let _ = fs::write(
+        path,
+        pyjson::dumps(&Value::Object(store), &Opts::pretty_sorted()),
+    );
 }
 
-pub fn ensure_gates_trusted(specs: &[(&str, &str)], cwd: Option<&Path>, assume_yes: bool) -> bool {
+pub fn ensure_gates_trusted(
+    specs: &[(&str, &str)],
+    cwd: Option<&Path>,
+    assume_yes: bool,
+) -> bool {
     if specs.is_empty() {
         return true;
     }
@@ -91,7 +104,8 @@ pub fn ensure_gates_trusted(specs: &[(&str, &str)], cwd: Option<&Path>, assume_y
     let root = fs::canonicalize(&root_buf).unwrap_or(root_buf);
     let digest = gate_command_digest(specs.iter().map(|(_, cmd)| *cmd));
 
-    if assume_yes || truthy_env("LOPE_TRUST_GATES") || truthy_env("LOPE_YES_RUN_PROJECT_COMMANDS") {
+    if assume_yes || truthy_env("LOPE_TRUST_GATES") || truthy_env("LOPE_YES_RUN_PROJECT_COMMANDS")
+    {
         record_trust(&root, &digest);
         return true;
     }
@@ -100,8 +114,14 @@ pub fn ensure_gates_trusted(specs: &[(&str, &str)], cwd: Option<&Path>, assume_y
         return true;
     }
 
-    eprintln!("\n!  lope is about to run {} project-defined gate command(s)", specs.len());
-    eprintln!("   from {}/.lope/rules.json — they execute with your privileges:", root.display());
+    eprintln!(
+        "\n!  lope is about to run {} project-defined gate command(s)",
+        specs.len()
+    );
+    eprintln!(
+        "   from {}/.lope/rules.json — they execute with your privileges:",
+        root.display()
+    );
     for (name, cmd) in specs {
         eprintln!("     - {name}: {cmd}");
     }

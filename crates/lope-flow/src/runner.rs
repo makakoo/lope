@@ -1,8 +1,8 @@
 //! FlowRunner — wave-based graph workflow executor (`lope/flow/runner.py`, Sprint S7, `FR36`).
 
 use crate::model::{
-    edge_matches, outcome_instructions, parse_outcome_block, verdict_to_outcome, Blackboard, FlowConfigError,
-    FlowContext, FlowEdge, FlowGraph, FlowNode, NodeKind, NodeResult,
+    edge_matches, outcome_instructions, parse_outcome_block, verdict_to_outcome, Blackboard,
+    FlowConfigError, FlowContext, FlowEdge, FlowGraph, FlowNode, NodeKind, NodeResult,
 };
 use crate::report::FlowReport;
 use crate::stylesheet::{parse_stylesheet, split_names, Stylesheet};
@@ -26,9 +26,11 @@ pub const DEFAULT_MAX_WORKERS: usize = 5;
 
 fn flow_max_workers() -> usize {
     match std::env::var("LOPE_FLOW_WORKERS") {
-        Ok(raw) if !raw.trim().is_empty() => {
-            raw.trim().parse::<usize>().map(|n| n.max(1)).unwrap_or(DEFAULT_MAX_WORKERS)
-        }
+        Ok(raw) if !raw.trim().is_empty() => raw
+            .trim()
+            .parse::<usize>()
+            .map(|n| n.max(1))
+            .unwrap_or(DEFAULT_MAX_WORKERS),
         _ => DEFAULT_MAX_WORKERS,
     }
 }
@@ -39,7 +41,12 @@ fn print_flow_step(node: &FlowNode, result: &NodeResult) {
         "failed" | "needs_fix" | "infra_error" => "✗",
         _ => "•",
     };
-    let mut line = format!(">>> {} [{}] → {} {mark}", node.id, node.kind.as_str(), result.outcome);
+    let mut line = format!(
+        ">>> {} [{}] → {} {mark}",
+        node.id,
+        node.kind.as_str(),
+        result.outcome
+    );
     if !result.error.is_empty() {
         let head: String = result.error.chars().take(80).collect();
         line.push_str(&format!("  ({head})"));
@@ -50,7 +57,8 @@ fn print_flow_step(node: &FlowNode, result: &NodeResult) {
 pub const VERDICT_INSTRUCTIONS: &str = "\n\nReply with a verdict block in EXACTLY this format. The literal ---VERDICT--- and ---END--- delimiter lines are REQUIRED:\n---VERDICT---\nstatus: PASS | NEEDS_FIX | FAIL\nconfidence: 0.0-1.0\nrationale: 1-3 sentences, terse; cite file:line where relevant\nrequired_fixes:\n  - fix 1   (include this section only when NEEDS_FIX or FAIL)\n---END---";
 
 fn resolve_timeout(node: &FlowNode, ctx: &FlowContext) -> f64 {
-    node.timeout().unwrap_or_else(|| ctx.cfg.timeout.as_f64().unwrap_or(DEFAULT_TIMEOUT_SECONDS))
+    node.timeout()
+        .unwrap_or_else(|| ctx.cfg.timeout.as_f64().unwrap_or(DEFAULT_TIMEOUT_SECONDS))
 }
 
 fn build_ensemble(node: &FlowNode, ctx: &FlowContext) -> Pool {
@@ -58,7 +66,11 @@ fn build_ensemble(node: &FlowNode, ctx: &FlowContext) -> Pool {
     let mut validators = ctx.pool.validators.clone();
     let names = split_names(style.get("validators").map(|s| s.as_str()));
     if !names.is_empty() {
-        let subset: Vec<_> = validators.iter().filter(|v| names.iter().any(|n| n == v.name())).cloned().collect();
+        let subset: Vec<_> = validators
+            .iter()
+            .filter(|v| names.iter().any(|n| n == v.name()))
+            .cloned()
+            .collect();
         if !subset.is_empty() {
             validators = subset;
         }
@@ -67,10 +79,19 @@ fn build_ensemble(node: &FlowNode, ctx: &FlowContext) -> Pool {
         .get("primary")
         .cloned()
         .filter(|s| !s.is_empty())
-        .or_else(|| if ctx.pool.primary.is_empty() { None } else { Some(ctx.pool.primary.clone()) })
+        .or_else(|| {
+            if ctx.pool.primary.is_empty() {
+                None
+            } else {
+                Some(ctx.pool.primary.clone())
+            }
+        })
         .unwrap_or_default();
     if !primary.is_empty() && !validators.iter().any(|v| v.name() == primary) {
-        primary = validators.first().map(|v| v.name().to_string()).unwrap_or_default();
+        primary = validators
+            .first()
+            .map(|v| v.name().to_string())
+            .unwrap_or_default();
     }
     Pool {
         validators,
@@ -110,8 +131,9 @@ fn handle_exit(node: &FlowNode) -> NodeResult {
 
 fn handle_agent(node: &FlowNode, ctx: &FlowContext) -> NodeResult {
     let style = ctx.resolve_style(node);
-    let Some(validator) =
-        ctx.validator_by_name(style.get("primary").map(|s| s.as_str())).or_else(|| ctx.pool.primary_validator())
+    let Some(validator) = ctx
+        .validator_by_name(style.get("primary").map(|s| s.as_str()))
+        .or_else(|| ctx.pool.primary_validator())
     else {
         let mut r = NodeResult::simple(&node.id, "infra_error");
         r.error = "no validator available".to_string();
@@ -129,10 +151,19 @@ fn handle_agent(node: &FlowNode, ctx: &FlowContext) -> NodeResult {
     if let Some(ref mut c) = writer_ctx {
         c.implementation = true;
     }
-    match invoke_generate(validator.as_ref(), &prompt, timeout, writer_ctx.as_ref(), Some(&stage)) {
+    match invoke_generate(
+        validator.as_ref(),
+        &prompt,
+        timeout,
+        writer_ctx.as_ref(),
+        Some(&stage),
+    ) {
         Ok(out) => {
             let trimmed = out.trim().to_string();
-            let mut r = NodeResult::simple(&node.id, if trimmed.is_empty() { "failed" } else { "succeeded" });
+            let mut r = NodeResult::simple(
+                &node.id,
+                if trimmed.is_empty() { "failed" } else { "succeeded" },
+            );
             r.label = validator.name().to_string();
             r.detail = trimmed.chars().take(1500).collect();
             r.raw = trimmed;
@@ -163,11 +194,21 @@ fn handle_review(node: &FlowNode, ctx: &FlowContext) -> NodeResult {
     let timeout = resolve_timeout(node, ctx);
     let final_prompt = format!("{user_prompt}{VERDICT_INSTRUCTIONS}");
     let stage = format!("flow:{}", node.id);
-    let res = pool_validate(&ensemble, &final_prompt, timeout, ctx.invocation_context.as_deref(), &stage);
+    let res = pool_validate(
+        &ensemble,
+        &final_prompt,
+        timeout,
+        ctx.invocation_context.as_deref(),
+        &stage,
+    );
     let mut r = NodeResult::simple(&node.id, verdict_to_outcome(res.verdict.status));
     r.label = "ensemble".to_string();
     r.detail = res.verdict.rationale.chars().take(500).collect();
-    r.raw = if res.raw_response.is_empty() { res.verdict.rationale.clone() } else { res.raw_response.clone() };
+    r.raw = if res.raw_response.is_empty() {
+        res.verdict.rationale.clone()
+    } else {
+        res.raw_response.clone()
+    };
     r.verdict = Some(res.verdict);
     r.error = res.error;
     r.model_calls = ensemble.validators.len().max(1);
@@ -175,7 +216,11 @@ fn handle_review(node: &FlowNode, ctx: &FlowContext) -> NodeResult {
 }
 
 fn handle_judge(node: &FlowNode, ctx: &FlowContext) -> NodeResult {
-    let mode = node.attr("mode").unwrap_or("ensemble").trim().to_lowercase();
+    let mode = node
+        .attr("mode")
+        .unwrap_or("ensemble")
+        .trim()
+        .to_lowercase();
     let outcome_map = parse_outcome_map(node.attr("outcome_map"));
     let prompt = ctx.blackboard.render(node.prompt());
     let timeout = resolve_timeout(node, ctx);
@@ -187,8 +232,9 @@ fn handle_judge(node: &FlowNode, ctx: &FlowContext) -> NodeResult {
             allowed = vec!["succeeded".to_string(), "failed".to_string()];
         }
         let style = ctx.resolve_style(node);
-        let Some(validator) =
-            ctx.validator_by_name(style.get("primary").map(|s| s.as_str())).or_else(|| ctx.pool.primary_validator())
+        let Some(validator) = ctx
+            .validator_by_name(style.get("primary").map(|s| s.as_str()))
+            .or_else(|| ctx.pool.primary_validator())
         else {
             let mut r = NodeResult::simple(&node.id, "infra_error");
             r.error = "no validator available".to_string();
@@ -224,11 +270,24 @@ fn handle_judge(node: &FlowNode, ctx: &FlowContext) -> NodeResult {
         }
     } else {
         let ensemble = build_ensemble(node, ctx);
-        let base_prompt = if prompt.trim().is_empty() { "Assess the work so far." } else { prompt.as_str() };
+        let base_prompt = if prompt.trim().is_empty() {
+            "Assess the work so far."
+        } else {
+            prompt.as_str()
+        };
         let review_prompt = format!("{base_prompt}{VERDICT_INSTRUCTIONS}");
-        let res = pool_validate(&ensemble, &review_prompt, timeout, ctx.invocation_context.as_deref(), &stage);
+        let res = pool_validate(
+            &ensemble,
+            &review_prompt,
+            timeout,
+            ctx.invocation_context.as_deref(),
+            &stage,
+        );
         let base_outcome = verdict_to_outcome(res.verdict.status);
-        let mapped = outcome_map.get(base_outcome).cloned().unwrap_or_else(|| base_outcome.to_string());
+        let mapped = outcome_map
+            .get(base_outcome)
+            .cloned()
+            .unwrap_or_else(|| base_outcome.to_string());
         let mut r = NodeResult::simple(&node.id, mapped);
         r.label = "ensemble".to_string();
         r.detail = res.verdict.rationale.chars().take(500).collect();
@@ -279,11 +338,19 @@ fn handle_script(node: &FlowNode, ctx: &FlowContext) -> NodeResult {
         return r;
     };
 
-    let res = run_gate(&spec, &ctx.cwd, timeout.max(1) as i64, ctx.invocation_context.as_deref());
+    let res = run_gate(
+        &spec,
+        &ctx.cwd,
+        timeout.max(1) as i64,
+        ctx.invocation_context.as_deref(),
+    );
     let mut r = NodeResult::simple(&node.id, if res.ok { "succeeded" } else { "failed" });
     r.label = "gate".to_string();
-    let detail_src =
-        if res.stdout_tail.is_empty() { res.error.as_deref().unwrap_or("") } else { res.stdout_tail.as_str() };
+    let detail_src = if res.stdout_tail.is_empty() {
+        res.error.as_deref().unwrap_or("")
+    } else {
+        res.stdout_tail.as_str()
+    };
     r.detail = detail_src.chars().take(500).collect();
     r.raw = res.stdout_tail;
     r
@@ -291,7 +358,11 @@ fn handle_script(node: &FlowNode, ctx: &FlowContext) -> NodeResult {
 
 fn handle_gate(node: &FlowNode, ctx: &FlowContext) -> NodeResult {
     let rendered = ctx.blackboard.render(node.prompt());
-    let prompt = if rendered.trim().is_empty() { "Approve to continue?" } else { rendered.as_str() };
+    let prompt = if rendered.trim().is_empty() {
+        "Approve to continue?"
+    } else {
+        rendered.as_str()
+    };
     println!("\n[human gate] {prompt}");
     print!("approve? [y/N] ");
     let _ = io::stdout().flush();
@@ -306,7 +377,11 @@ fn handle_gate(node: &FlowNode, ctx: &FlowContext) -> NodeResult {
             let ans = line.trim().to_lowercase();
             let mut r = NodeResult::simple(
                 &node.id,
-                if matches!(ans.as_str(), "y" | "yes" | "approve") { "succeeded" } else { "failed" },
+                if matches!(ans.as_str(), "y" | "yes" | "approve") {
+                    "succeeded"
+                } else {
+                    "failed"
+                },
             );
             r.label = "human".to_string();
             r
@@ -368,7 +443,11 @@ impl FlowRunner {
     pub fn run(&self, task: &str) -> Result<FlowReport, FlowConfigError> {
         let _warnings = validate_graph(&self.graph)?;
         let goal = if task.is_empty() {
-            self.graph.graph_attrs.get("goal").cloned().unwrap_or_default()
+            self.graph
+                .graph_attrs
+                .get("goal")
+                .cloned()
+                .unwrap_or_default()
         } else {
             task.to_string()
         };
@@ -392,7 +471,10 @@ impl FlowRunner {
         };
 
         let validator_count = self.pool.validators.len().max(1);
-        let mut report = FlowReport::new(&self.graph.name, self.max_node_visits * validator_count);
+        let mut report = FlowReport::new(
+            &self.graph.name,
+            self.max_node_visits * validator_count,
+        );
 
         let start = self.graph.start_node()?.clone();
         let mut ready: Vec<FlowNode> = vec![start.clone()];
@@ -412,7 +494,10 @@ impl FlowRunner {
                     report.escalation = Some(Self::escalation(
                         &node,
                         report.node_results.len(),
-                        format!("global max_node_visits ({}) exceeded", self.max_node_visits),
+                        format!(
+                            "global max_node_visits ({}) exceeded",
+                            self.max_node_visits
+                        ),
                         None,
                     ));
                     report.ok = false;
@@ -453,7 +538,10 @@ impl FlowRunner {
                 report.escalation = Some(Self::escalation(
                     last_node,
                     report.node_results.len(),
-                    format!("max_model_calls ({}) exceeded: actual={}", self.max_model_calls, report.model_calls),
+                    format!(
+                        "max_model_calls ({}) exceeded: actual={}",
+                        self.max_model_calls, report.model_calls
+                    ),
                     None,
                 ));
                 report.ok = false;
@@ -472,7 +560,11 @@ impl FlowRunner {
                         next_ready.push(self.graph.node(target_id)?.clone());
                         continue;
                     }
-                    let msg = if result.error.is_empty() { result.detail.clone() } else { result.error.clone() };
+                    let msg = if result.error.is_empty() {
+                        result.detail.clone()
+                    } else {
+                        result.error.clone()
+                    };
                     report.escalation = Some(Self::escalation(
                         &node,
                         report.node_results.len(),
@@ -484,13 +576,20 @@ impl FlowRunner {
                     break;
                 }
 
-                let chosen: Vec<&FlowEdge> =
-                    self.graph.edges_from(&node.id).into_iter().filter(|e| edge_matches(e, &result)).collect();
+                let chosen: Vec<&FlowEdge> = self
+                    .graph
+                    .edges_from(&node.id)
+                    .into_iter()
+                    .filter(|e| edge_matches(e, &result))
+                    .collect();
                 if chosen.is_empty() {
                     report.escalation = Some(Self::escalation(
                         &node,
                         report.node_results.len(),
-                        format!("dead-end at {:?} (outcome={:?}, no matching out-edge)", node.id, result.outcome),
+                        format!(
+                            "dead-end at {:?} (outcome={:?}, no matching out-edge)",
+                            node.id, result.outcome
+                        ),
                         result.verdict.clone(),
                     ));
                     report.ok = false;
@@ -533,8 +632,9 @@ impl FlowRunner {
             return Ok(());
         }
         if self.graph.is_join(&target.id) {
-            let entry =
-                pending_joins.entry(target.id.clone()).or_insert_with(|| self.graph.barrier_sources(&target.id));
+            let entry = pending_joins
+                .entry(target.id.clone())
+                .or_insert_with(|| self.graph.barrier_sources(&target.id));
             entry.remove(&source_node.id);
             if entry.is_empty() {
                 pending_joins.remove(&target.id);
@@ -552,10 +652,14 @@ impl FlowRunner {
         }
         let workers = flow_max_workers().min(nodes.len());
         if workers <= 1 || nodes.len() == 1 {
-            return nodes.iter().map(|n| (n.clone(), self.run_node_guarded(n, ctx))).collect();
+            return nodes
+                .iter()
+                .map(|n| (n.clone(), self.run_node_guarded(n, ctx)))
+                .collect();
         }
         let next_idx = AtomicUsize::new(0);
-        let slots: Vec<Mutex<Option<NodeResult>>> = (0..nodes.len()).map(|_| Mutex::new(None)).collect();
+        let slots: Vec<Mutex<Option<NodeResult>>> =
+            (0..nodes.len()).map(|_| Mutex::new(None)).collect();
         std::thread::scope(|s| {
             let mut handles = Vec::with_capacity(workers);
             for _ in 0..workers {
@@ -786,7 +890,10 @@ mod tests {
             let runner = FlowRunner::new(g, empty_pool(), LopeCfg::defaults(), None, None).unwrap();
             let report = runner.run("cap").unwrap();
             assert!(report.ok);
-            assert_eq!(report.path(), vec!["Start", "A", "B", "C", "D", "Join", "Exit"]);
+            assert_eq!(
+                report.path(),
+                vec!["Start", "A", "B", "C", "D", "Join", "Exit"]
+            );
             for name in ["A", "B", "C", "D"] {
                 let txt = std::fs::read_to_string(counts.join(name)).unwrap();
                 let seen: usize = txt.trim().parse().unwrap();

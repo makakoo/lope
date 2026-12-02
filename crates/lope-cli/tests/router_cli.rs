@@ -152,7 +152,10 @@ fn fr23_oq1_modes_exit_2_before_delegation() {
 
 #[test]
 fn router_trace() {
-    let o = lope(&["update"], &[("LOPE_PYTHON", "/nonexistent/python"), ("LOPE_ROUTER_TRACE", "1")]);
+    let o = lope(
+        &["update"],
+        &[("LOPE_PYTHON", "/nonexistent/python"), ("LOPE_ROUTER_TRACE", "1")],
+    );
     assert!(
         stderr(&o).starts_with("lope-router: delegate (NoCoverage) /nonexistent/python -m lope update"),
         "{}",
@@ -160,15 +163,26 @@ fn router_trace() {
     );
     let o = lope(
         &["negotiate", "g", "--rounds", "3"],
-        &[("LOPE_PYTHON", "/nonexistent/python"), ("LOPE_FORCE_PYTHON", "1"), ("LOPE_ROUTER_TRACE", "1")],
+        &[
+            ("LOPE_PYTHON", "/nonexistent/python"),
+            ("LOPE_FORCE_PYTHON", "1"),
+            ("LOPE_ROUTER_TRACE", "1"),
+        ],
     );
     assert!(
         stderr(&o).starts_with("lope-router: delegate (ForcedPython) /nonexistent/python -m lope negotiate g --max-rounds 3 [normalised: negotiate-rounds×1]"),
         "{}",
         stderr(&o)
     );
-    let o = lope(&["review", "n.md", "--consensus", "quorum", "--brain-log"], &[("LOPE_ROUTER_TRACE", "1")]);
-    assert!(stderr(&o).starts_with("lope-router: native review [normalised: consensus-quorum×1]\n"), "{}", stderr(&o));
+    let o = lope(
+        &["review", "n.md", "--consensus", "quorum", "--brain-log"],
+        &[("LOPE_ROUTER_TRACE", "1")],
+    );
+    assert!(
+        stderr(&o).starts_with("lope-router: native review [normalised: consensus-quorum×1]\n"),
+        "{}",
+        stderr(&o)
+    );
     let o = lope(&["-V"], &[("LOPE_ROUTER_TRACE", "1")]);
     assert_eq!(stderr(&o), "lope-router: native version [normalised: version-flag]\n");
 }

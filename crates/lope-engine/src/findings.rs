@@ -58,7 +58,11 @@ pub fn normalize_category(value: Option<&str>) -> Option<String> {
     if v.is_empty() {
         return None;
     }
-    Some(canonical_category_opt(&v).map(String::from).unwrap_or(v))
+    Some(
+        canonical_category_opt(&v)
+            .map(String::from)
+            .unwrap_or(v),
+    )
 }
 
 pub fn severity_family(sev: &str) -> &'static str {
@@ -205,7 +209,10 @@ pub fn sequence_similarity(a: &str, b: &str) -> f64 {
             bestj -= 1;
             bestsize += 1;
         }
-        while besti + bestsize < ahi && bestj + bestsize < bhi && na[besti + bestsize] == nb[bestj + bestsize] {
+        while besti + bestsize < ahi
+            && bestj + bestsize < bhi
+            && na[besti + bestsize] == nb[bestj + bestsize]
+        {
             bestsize += 1;
         }
         (besti, bestj, bestsize)
@@ -272,11 +279,7 @@ impl Finding {
         let rw = redact_text(&raw).trim().to_string();
         let fl = file.and_then(|f| {
             let t = f.trim().to_string();
-            if t.is_empty() {
-                None
-            } else {
-                Some(t)
-            }
+            if t.is_empty() { None } else { Some(t) }
         });
         Finding {
             message: msg,
@@ -328,7 +331,10 @@ pub struct MergedFinding {
 
 impl MergedFinding {
     pub fn confidence_max(&self) -> f64 {
-        self.confidences.iter().copied().fold(0.0_f64, f64::max)
+        self.confidences
+            .iter()
+            .copied()
+            .fold(0.0_f64, f64::max)
     }
 
     pub fn confidence_avg(&self) -> f64 {
@@ -459,7 +465,11 @@ fn rx() -> &'static Rx {
     })
 }
 
-pub fn parse_findings(text: &str, validator_name: &str, source_file: Option<&str>) -> FindingParseResult {
+pub fn parse_findings(
+    text: &str,
+    validator_name: &str,
+    source_file: Option<&str>,
+) -> FindingParseResult {
     if text.trim().is_empty() {
         return FindingParseResult {
             findings: vec![],
@@ -528,7 +538,13 @@ pub fn parse_findings(text: &str, validator_name: &str, source_file: Option<&str
         _ => "fallback",
     };
     let n = findings.len();
-    FindingParseResult { findings, method: method.into(), parsed_count: n, fallback_used: has_f, raw_input: redacted }
+    FindingParseResult {
+        findings,
+        method: method.into(),
+        parsed_count: n,
+        fallback_used: has_f,
+        raw_input: redacted,
+    }
 }
 
 fn try_parse_json(text: &str, validator: &str, source_file: Option<&str>) -> Vec<Finding> {
@@ -562,8 +578,10 @@ fn try_parse_json(text: &str, validator: &str, source_file: Option<&str>) -> Vec
         if items.is_empty() {
             continue;
         }
-        let findings: Vec<Finding> =
-            items.into_iter().filter_map(|item| finding_from_dict(item, validator, source_file)).collect();
+        let findings: Vec<Finding> = items
+            .into_iter()
+            .filter_map(|item| finding_from_dict(item, validator, source_file))
+            .collect();
         if !findings.is_empty() {
             return findings;
         }
@@ -613,7 +631,9 @@ fn non_empty_str<'a>(map: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a s
 fn finding_from_dict(item: &Value, validator: &str, source_file: Option<&str>) -> Option<Finding> {
     let obj = item.as_object()?;
     let message = non_empty_str(obj, &["message", "title", "description", "text"])?;
-    let file = non_empty_str(obj, &["file", "path"]).or(source_file).map(String::from);
+    let file = non_empty_str(obj, &["file", "path"])
+        .or(source_file)
+        .map(String::from);
     let line = coerce_int(obj.get("line"))
         .or_else(|| coerce_int(obj.get("start_line")))
         .or_else(|| coerce_int(obj.get("startLine")));
@@ -626,8 +646,15 @@ fn finding_from_dict(item: &Value, validator: &str, source_file: Option<&str>) -
         coerce_float(obj.get("score"), 0.5)
     };
     let evidence = non_empty_str(obj, &["evidence", "snippet"]).unwrap_or("");
-    let raw =
-        pyjson::dumps(item, &pyjson::Opts { indent: None, sort_keys: true, separators: None, ensure_ascii: false });
+    let raw = pyjson::dumps(
+        item,
+        &pyjson::Opts {
+            indent: None,
+            sort_keys: true,
+            separators: None,
+            ensure_ascii: false,
+        },
+    );
     Some(Finding::new(
         message.to_string(),
         validator.to_string(),
@@ -642,7 +669,11 @@ fn finding_from_dict(item: &Value, validator: &str, source_file: Option<&str>) -
     ))
 }
 
-fn parse_line(line: &str, validator: &str, source_file: Option<&str>) -> Option<(Finding, &'static str)> {
+fn parse_line(
+    line: &str,
+    validator: &str,
+    source_file: Option<&str>,
+) -> Option<(Finding, &'static str)> {
     let stripped = line.trim();
     if stripped.is_empty() {
         return None;
@@ -677,11 +708,22 @@ fn parse_line(line: &str, validator: &str, source_file: Option<&str>) -> Option<
         let word = caps.name("word").unwrap().as_str().to_ascii_lowercase();
         let rest = caps.name("rest").unwrap().as_str();
         if normalize_severity_opt(&word).is_some() {
-            if let Some(f) = build_finding(&word, None, rest, validator, stripped, source_file, false, true) {
+            if let Some(f) =
+                build_finding(&word, None, rest, validator, stripped, source_file, false, true)
+            {
                 return Some((f, "structured"));
             }
         } else if canonical_category_opt(&word).is_some() {
-            if let Some(f) = build_finding("info", Some(&word), rest, validator, stripped, source_file, false, true) {
+            if let Some(f) = build_finding(
+                "info",
+                Some(&word),
+                rest,
+                validator,
+                stripped,
+                source_file,
+                false,
+                true,
+            ) {
                 return Some((f, "structured"));
             }
         }
@@ -691,18 +733,31 @@ fn parse_line(line: &str, validator: &str, source_file: Option<&str>) -> Option<
         let word = caps.name("word").unwrap().as_str().to_ascii_lowercase();
         let rest = caps.name("rest").unwrap().as_str();
         if normalize_severity_opt(&word).is_some() {
-            if let Some(f) = build_finding(&word, None, rest, validator, stripped, source_file, true, false) {
+            if let Some(f) =
+                build_finding(&word, None, rest, validator, stripped, source_file, true, false)
+            {
                 return Some((f, "structured"));
             }
         } else if canonical_category_opt(&word).is_some() {
-            if let Some(f) = build_finding("info", Some(&word), rest, validator, stripped, source_file, true, false) {
+            if let Some(f) = build_finding(
+                "info",
+                Some(&word),
+                rest,
+                validator,
+                stripped,
+                source_file,
+                true,
+                false,
+            ) {
                 return Some((f, "structured"));
             }
         }
     }
 
     if is_bullet {
-        if let Some(f) = build_finding("info", None, body, validator, stripped, source_file, false, true) {
+        if let Some(f) =
+            build_finding("info", None, body, validator, stripped, source_file, false, true)
+        {
             return Some((f, "fallback"));
         }
     }
@@ -729,7 +784,9 @@ fn build_finding(
     let r = rx();
     let mut confidence: Option<f64> = None;
     if let Some(m) = r.conf_tail.captures(&rest) {
-        confidence = m.name("conf").and_then(|c| c.as_str().parse::<f64>().ok());
+        confidence = m
+            .name("conf")
+            .and_then(|c| c.as_str().parse::<f64>().ok());
         let start = m.get(0).unwrap().start();
         rest = rest[..start].trim_end().to_string();
         if rest.ends_with(',') || rest.ends_with(';') {
@@ -745,8 +802,12 @@ fn build_finding(
 
     if let Some(caps) = r.loc_start.captures(&rest) {
         file = caps.name("file").map(|m| m.as_str().to_string());
-        line = caps.name("line").and_then(|m| m.as_str().parse::<i64>().ok());
-        end_line = caps.name("end").and_then(|m| m.as_str().parse::<i64>().ok());
+        line = caps
+            .name("line")
+            .and_then(|m| m.as_str().parse::<i64>().ok());
+        end_line = caps
+            .name("end")
+            .and_then(|m| m.as_str().parse::<i64>().ok());
         let end_idx = caps.get(0).unwrap().end();
         message = rest[end_idx..].trim().to_string();
         if message.is_empty() {
@@ -801,7 +862,11 @@ pub fn merge_findings(findings: &[Finding], similarity_threshold: f64) -> Vec<Me
         (-severity_rank(&a.severity))
             .cmp(&(-severity_rank(&b.severity)))
             .then_with(|| a.file.as_deref().unwrap_or("").cmp(b.file.as_deref().unwrap_or("")))
-            .then_with(|| a.line.unwrap_or(1_000_000_000).cmp(&b.line.unwrap_or(1_000_000_000)))
+            .then_with(|| {
+                a.line
+                    .unwrap_or(1_000_000_000)
+                    .cmp(&b.line.unwrap_or(1_000_000_000))
+            })
             .then_with(|| a.message.cmp(&b.message))
     });
     merged
@@ -866,17 +931,29 @@ fn merge_into(target: &mut MergedFinding, f: &Finding) {
     };
     let snippet = head(src, EVIDENCE_LIMIT).to_string();
     if is_new {
-        target.evidence.insert(f.validator.clone(), Value::String(snippet));
+        target
+            .evidence
+            .insert(f.validator.clone(), Value::String(snippet));
     } else {
-        let existing_len =
-            target.evidence.get(&f.validator).and_then(Value::as_str).map(|s| s.chars().count()).unwrap_or(0);
+        let existing_len = target
+            .evidence
+            .get(&f.validator)
+            .and_then(Value::as_str)
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
         if snippet.chars().count() > existing_len {
-            target.evidence.insert(f.validator.clone(), Value::String(snippet));
+            target
+                .evidence
+                .insert(f.validator.clone(), Value::String(snippet));
         }
     }
 }
 
-fn find_merge_target(merged: &[MergedFinding], finding: &Finding, similarity_threshold: f64) -> Option<usize> {
+fn find_merge_target(
+    merged: &[MergedFinding],
+    finding: &Finding,
+    similarity_threshold: f64,
+) -> Option<usize> {
     let norm_msg = normalize_message(&finding.message);
     for (idx, existing) in merged.iter().enumerate() {
         // Rule 1: exact normalized key
@@ -888,9 +965,12 @@ fn find_merge_target(merged: &[MergedFinding], finding: &Finding, similarity_thr
             return Some(idx);
         }
         // Rule 2: same file, line within ±2, paraphrase similarity >= 0.78
-        if let (Some(ff), Some(ef), Some(fl), Some(el)) =
-            (finding.file.as_deref(), existing.file.as_deref(), finding.line, existing.line)
-        {
+        if let (Some(ff), Some(ef), Some(fl), Some(el)) = (
+            finding.file.as_deref(),
+            existing.file.as_deref(),
+            finding.line,
+            existing.line,
+        ) {
             if !ff.is_empty()
                 && ff == ef
                 && (fl - el).abs() <= 2
@@ -925,7 +1005,10 @@ fn find_merge_target(merged: &[MergedFinding], finding: &Finding, similarity_thr
     None
 }
 
-pub fn score_consensus(merged: &[MergedFinding], all_validator_names: &[String]) -> Vec<ConsensusFinding> {
+pub fn score_consensus(
+    merged: &[MergedFinding],
+    all_validator_names: &[String],
+) -> Vec<ConsensusFinding> {
     let mut roster: Vec<String> = Vec::new();
     for n in all_validator_names {
         if !roster.contains(n) {
@@ -942,7 +1025,11 @@ pub fn score_consensus(merged: &[MergedFinding], all_validator_names: &[String])
         let consensus_score = agreement_ratio * confidence_max;
         let level = classify_consensus_level(agreement_ratio, confidence_max, &entry.severity);
         let det_set: HashSet<&str> = entry.detected_by.iter().map(String::as_str).collect();
-        let mut dissenting: Vec<String> = roster.iter().filter(|n| !det_set.contains(n.as_str())).cloned().collect();
+        let mut dissenting: Vec<String> = roster
+            .iter()
+            .filter(|n| !det_set.contains(n.as_str()))
+            .cloned()
+            .collect();
         dissenting.sort();
         dissenting.dedup();
 
@@ -969,15 +1056,27 @@ pub fn score_consensus(merged: &[MergedFinding], all_validator_names: &[String])
     results.sort_by(|a, b| {
         (-severity_rank(&a.severity))
             .cmp(&(-severity_rank(&b.severity)))
-            .then_with(|| b.consensus_score.partial_cmp(&a.consensus_score).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                b.consensus_score
+                    .partial_cmp(&a.consensus_score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .then_with(|| a.file.as_deref().unwrap_or("").cmp(b.file.as_deref().unwrap_or("")))
-            .then_with(|| a.line.unwrap_or(1_000_000_000).cmp(&b.line.unwrap_or(1_000_000_000)))
+            .then_with(|| {
+                a.line
+                    .unwrap_or(1_000_000_000)
+                    .cmp(&b.line.unwrap_or(1_000_000_000))
+            })
             .then_with(|| a.message.cmp(&b.message))
     });
     results
 }
 
-fn classify_consensus_level(agreement_ratio: f64, confidence: f64, severity: &str) -> ConsensusLevel {
+fn classify_consensus_level(
+    agreement_ratio: f64,
+    confidence: f64,
+    severity: &str,
+) -> ConsensusLevel {
     if agreement_ratio >= 0.60 && confidence >= 0.65 {
         return ConsensusLevel::Confirmed;
     }
@@ -1004,7 +1103,10 @@ pub fn format_consensus_markdown(scored: &[ConsensusFinding], title: Option<&str
     }
 
     for level in LEVEL_ORDER {
-        let items: Vec<&ConsensusFinding> = scored.iter().filter(|f| f.consensus_level == level).collect();
+        let items: Vec<&ConsensusFinding> = scored
+            .iter()
+            .filter(|f| f.consensus_level == level)
+            .collect();
         if items.is_empty() {
             continue;
         }
@@ -1021,8 +1123,16 @@ pub fn format_consensus_markdown(scored: &[ConsensusFinding], title: Option<&str
                 }
             }
             let sev = item.severity.to_ascii_uppercase();
-            lines.push(format!("- [{sev}]{location} {}", item.message).trim_end().to_string());
-            let by = if item.detected_by.is_empty() { "—".to_string() } else { item.detected_by.join(", ") };
+            lines.push(
+                format!("- [{sev}]{location} {}", item.message)
+                    .trim_end()
+                    .to_string(),
+            );
+            let by = if item.detected_by.is_empty() {
+                "—".to_string()
+            } else {
+                item.detected_by.join(", ")
+            };
             lines.push(format!(
                 "  consensus: {:.2} · agreement: {}/{} · detected_by: {by}",
                 item.consensus_score, item.agreement_count, item.total_validators

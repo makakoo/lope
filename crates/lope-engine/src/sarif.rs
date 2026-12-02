@@ -74,7 +74,10 @@ fn build_location(finding: &ConsensusFinding) -> Option<Value> {
 pub fn finding_to_result(finding: &ConsensusFinding) -> Value {
     let mut result = Map::new();
     result.insert("ruleId".into(), json!(rule_id_for(finding)));
-    result.insert("level".into(), json!(severity_to_sarif_level(&finding.severity)));
+    result.insert(
+        "level".into(),
+        json!(severity_to_sarif_level(&finding.severity)),
+    );
     result.insert("message".into(), json!({"text": build_message(finding)}));
     result.insert(
         "properties".into(),
@@ -142,5 +145,13 @@ pub fn build_sarif(findings: &[ConsensusFinding], tool_version: Option<&str>) ->
 
 pub fn dumps(findings: &[ConsensusFinding], tool_version: Option<&str>) -> String {
     let doc = build_sarif(findings, tool_version);
-    pyjson::dumps(&doc, &pyjson::Opts { indent: Some(2), sort_keys: true, separators: None, ensure_ascii: true })
+    pyjson::dumps(
+        &doc,
+        &pyjson::Opts {
+            indent: Some(2),
+            sort_keys: true,
+            separators: None,
+            ensure_ascii: true,
+        },
+    )
 }

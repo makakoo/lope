@@ -1307,8 +1307,9 @@ pub fn replace_config_file(tmp: &Path, dst: &Path) -> std::io::Result<()> {
         }
         let src: Vec<u16> = tmp.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
         let target: Vec<u16> = dst.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-        let ok =
-            unsafe { MoveFileExW(src.as_ptr(), target.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) };
+        let ok = unsafe {
+            MoveFileExW(src.as_ptr(), target.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        };
         if ok == 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -1508,7 +1509,12 @@ mod tests {
         {
             use std::os::windows::fs::OpenOptionsExt;
             let locked_tmp = dir.path().join("locked.tmp");
-            let _holder = std::fs::OpenOptions::new().write(true).create(true).share_mode(0).open(&locked_tmp).unwrap();
+            let _holder = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .share_mode(0)
+                .open(&locked_tmp)
+                .unwrap();
             assert!(replace_config_file(&locked_tmp, &dst).is_err());
             assert_eq!(std::fs::read(&dst).unwrap(), original);
         }

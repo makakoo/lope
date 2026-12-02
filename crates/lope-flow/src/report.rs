@@ -2,7 +2,9 @@
 
 use crate::model::NodeResult;
 use lope_core::redaction::redact_text;
-use lope_engine::models::{EscalationRequired, ExecutionReport, Phase, PhaseVerdict, SprintDoc, VerdictStatus};
+use lope_engine::models::{
+    EscalationRequired, ExecutionReport, Phase, PhaseVerdict, SprintDoc, VerdictStatus,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -36,18 +38,29 @@ impl FlowReport {
     }
 
     pub fn path(&self) -> Vec<&str> {
-        self.node_results.iter().map(|r| r.node_id.as_str()).collect()
+        self.node_results
+            .iter()
+            .map(|r| r.node_id.as_str())
+            .collect()
     }
 
     pub fn scorecard(&self) -> String {
         let mut lines = vec![
             format!("Flow: {}", self.graph_name),
-            format!("Steps: {}  ·  path: {}", self.node_results.len(), self.path().join(" -> ")),
+            format!(
+                "Steps: {}  ·  path: {}",
+                self.node_results.len(),
+                self.path().join(" -> ")
+            ),
             format!("Total duration: {:.1}s", self.total_duration_seconds),
             format!(
                 "Model calls: {}/{}",
                 self.model_calls,
-                if self.model_call_forecast == 0 { self.model_calls } else { self.model_call_forecast }
+                if self.model_call_forecast == 0 {
+                    self.model_calls
+                } else {
+                    self.model_call_forecast
+                }
             ),
             "---".to_string(),
         ];
@@ -108,7 +121,9 @@ pub fn flow_report_to_execution_report(fr: &FlowReport) -> ExecutionReport {
             Some(existing) => existing.clone(),
             None => {
                 let status = match r.outcome.as_str() {
-                    "succeeded" | "passed" | "started" | "exited" | "done" | "ok" => VerdictStatus::Pass,
+                    "succeeded" | "passed" | "started" | "exited" | "done" | "ok" => {
+                        VerdictStatus::Pass
+                    }
                     "needs_fix" => VerdictStatus::NeedsFix,
                     "infra_error" => VerdictStatus::InfraError,
                     _ => VerdictStatus::Fail,
@@ -142,7 +157,11 @@ pub fn flow_report_to_execution_report(fr: &FlowReport) -> ExecutionReport {
         },
         phase_verdicts: verdicts,
         ok: fr.ok,
-        error: fr.escalation.as_ref().map(|e| e.to_string()).unwrap_or_default(),
+        error: fr
+            .escalation
+            .as_ref()
+            .map(|e| e.to_string())
+            .unwrap_or_default(),
         total_duration_seconds: fr.total_duration_seconds,
     }
 }
@@ -169,6 +188,9 @@ pub fn write_flow_run(fr: &FlowReport, out_dir: &str) -> std::io::Result<PathBuf
     }
 
     let report_md = base.join("report.md");
-    fs::write(&report_md, format!("# Flow run: {}\n\n```\n{}\n```\n", fr.graph_name, redact_text(&fr.scorecard())))?;
+    fs::write(
+        &report_md,
+        format!("# Flow run: {}\n\n```\n{}\n```\n", fr.graph_name, redact_text(&fr.scorecard())),
+    )?;
     Ok(base)
 }

@@ -153,7 +153,13 @@ pub fn parse_verdict_block(text: &str, validator_name: &str, fallback_duration: 
     let rationale = search(r_re, text)
         .and_then(|c| c.name("body"))
         .map(|b| {
-            splitlines(b.as_str()).into_iter().map(|l| l.trim_end()).collect::<Vec<_>>().join("\n").trim().to_string()
+            splitlines(b.as_str())
+                .into_iter()
+                .map(|l| l.trim_end())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_string()
         })
         .unwrap_or_default();
 
@@ -180,13 +186,21 @@ pub fn parse_verdict_block(text: &str, validator_name: &str, fallback_duration: 
     }
 }
 
-pub fn evaluate_repair_reply(text: &str, validator_name: &str, fallback_duration: f64) -> RepairOutcome {
+pub fn evaluate_repair_reply(
+    text: &str,
+    validator_name: &str,
+    fallback_duration: f64,
+) -> RepairOutcome {
     static VERDICT_LINE_RE: OnceLock<fancy_regex::Regex> = OnceLock::new();
     static SECTION_RE: OnceLock<fancy_regex::Regex> = OnceLock::new();
     static FENCE_RE: OnceLock<fancy_regex::Regex> = OnceLock::new();
 
     if text.trim().is_empty() {
-        return RepairOutcome { status: RepairStatus::RejectedInvalid, verdict: None, reason: "empty reply".into() };
+        return RepairOutcome {
+            status: RepairStatus::RejectedInvalid,
+            verdict: None,
+            reason: "empty reply".into(),
+        };
     }
 
     let vl_re = VERDICT_LINE_RE.get_or_init(|| {
@@ -200,8 +214,11 @@ pub fn evaluate_repair_reply(text: &str, validator_name: &str, fallback_duration
         lines = lines[1..lines.len() - 1].to_vec();
     }
 
-    let verdict_lines: Vec<usize> =
-        lines.iter().enumerate().filter_map(|(i, line)| is_match(vl_re, line).then_some(i)).collect();
+    let verdict_lines: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, line)| is_match(vl_re, line).then_some(i))
+        .collect();
     if verdict_lines.is_empty() {
         return RepairOutcome {
             status: RepairStatus::RejectedInvalid,
@@ -224,7 +241,10 @@ pub fn evaluate_repair_reply(text: &str, validator_name: &str, fallback_duration
         };
     }
 
-    let status_token = search(vl_re, lines[0]).and_then(|c| c.name("status")).map(|m| m.as_str()).unwrap_or("");
+    let status_token = search(vl_re, lines[0])
+        .and_then(|c| c.name("status"))
+        .map(|m| m.as_str())
+        .unwrap_or("");
     let Some(parsed_status) = VerdictStatus::parse(status_token) else {
         return RepairOutcome {
             status: RepairStatus::RejectedInvalid,
@@ -278,5 +298,9 @@ pub fn evaluate_repair_reply(text: &str, validator_name: &str, fallback_duration
         };
     }
 
-    RepairOutcome { status: RepairStatus::Accepted, verdict: Some(verdict), reason: String::new() }
+    RepairOutcome {
+        status: RepairStatus::Accepted,
+        verdict: Some(verdict),
+        reason: String::new(),
+    }
 }

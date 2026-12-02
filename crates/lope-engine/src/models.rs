@@ -17,7 +17,10 @@ impl VerdictStatusExt for VerdictStatus {
     }
 
     fn is_terminal(self) -> bool {
-        matches!(self, VerdictStatus::Pass | VerdictStatus::Fail | VerdictStatus::Inconclusive)
+        matches!(
+            self,
+            VerdictStatus::Pass | VerdictStatus::Fail | VerdictStatus::Inconclusive
+        )
     }
 }
 
@@ -177,7 +180,8 @@ impl SprintDoc {
 
     pub fn from_markdown(text: &str, path: Option<&str>) -> Self {
         static PHASE_RE: OnceLock<Regex> = OnceLock::new();
-        let phase_re = PHASE_RE.get_or_init(|| Regex::new(r"^###\s+Phase\s+(\d+)\s*:\s*(.+?)\s*$").unwrap());
+        let phase_re =
+            PHASE_RE.get_or_init(|| Regex::new(r"^###\s+Phase\s+(\d+)\s*:\s*(.+?)\s*$").unwrap());
 
         let mut title = String::new();
         let mut origin_lines: Vec<String> = Vec::new();
@@ -238,7 +242,10 @@ impl SprintDoc {
                 current_list = Some("criteria");
                 continue;
             }
-            if ["Files", "Deliverables", "Artifacts"].iter().any(|lbl| line.starts_with(&format!("**{lbl}:**"))) {
+            if ["Files", "Deliverables", "Artifacts"]
+                .iter()
+                .any(|lbl| line.starts_with(&format!("**{lbl}:**")))
+            {
                 current_list = Some("artifacts");
                 continue;
             }
@@ -348,7 +355,11 @@ pub struct EscalationRequired {
 
 impl std::fmt::Display for EscalationRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let status = self.last_verdict.as_ref().map(|v| v.status.as_str()).unwrap_or("?");
+        let status = self
+            .last_verdict
+            .as_ref()
+            .map(|v| v.status.as_str())
+            .unwrap_or("?");
         write!(
             f,
             "Phase {} ({}) escalated: {} (last verdict: {status})",
@@ -401,7 +412,12 @@ impl ExecutionReport {
     }
 
     pub fn confidence_average(&self) -> f64 {
-        let vs: Vec<f64> = self.phase_verdicts.iter().filter(|v| v.confidence > 0.0).map(|v| v.confidence).collect();
+        let vs: Vec<f64> = self
+            .phase_verdicts
+            .iter()
+            .filter(|v| v.confidence > 0.0)
+            .map(|v| v.confidence)
+            .collect();
         if vs.is_empty() {
             0.0
         } else {
@@ -410,11 +426,18 @@ impl ExecutionReport {
     }
 
     pub fn count(&self, status: VerdictStatus) -> usize {
-        self.phase_verdicts.iter().filter(|v| v.status == status).count()
+        self.phase_verdicts
+            .iter()
+            .filter(|v| v.status == status)
+            .count()
     }
 }
 
-pub fn parse_verdict_block(text: &str, validator_name: &str, fallback_duration: f64) -> PhaseVerdict {
+pub fn parse_verdict_block(
+    text: &str,
+    validator_name: &str,
+    fallback_duration: f64,
+) -> PhaseVerdict {
     static VERDICT_RE: OnceLock<Regex> = OnceLock::new();
     let verdict_re = VERDICT_RE.get_or_init(|| {
         Regex::new(
@@ -442,11 +465,16 @@ pub fn parse_verdict_block(text: &str, validator_name: &str, fallback_duration: 
         );
     };
 
-    let confidence = m.name("conf").and_then(|x| x.as_str().parse::<f64>().ok()).unwrap_or(0.0);
-    let duration = m.name("dur").and_then(|x| x.as_str().parse::<f64>().ok()).unwrap_or(fallback_duration);
+    let confidence = m
+        .name("conf")
+        .and_then(|x| x.as_str().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let duration = m
+        .name("dur")
+        .and_then(|x| x.as_str().parse::<f64>().ok())
+        .unwrap_or(fallback_duration);
 
-    let rationale =
-        extract_section_body(text, "RATIONALE:", &["REQUIRED_FIXES:", "REQUIRED FIXES:", "NICE_TO_HAVE:", "VERDICT:"]);
+    let rationale = extract_section_body(text, "RATIONALE:", &["REQUIRED_FIXES:", "REQUIRED FIXES:", "NICE_TO_HAVE:", "VERDICT:"]);
     let fixes_body = extract_section_body(text, "REQUIRED_FIXES:", &["NICE_TO_HAVE:", "VERDICT:"]);
     let fixes_body = if fixes_body.is_empty() {
         extract_section_body(text, "REQUIRED FIXES:", &["NICE_TO_HAVE:", "VERDICT:"])

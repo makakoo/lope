@@ -1,9 +1,9 @@
 //! S5 acceptance tests for `lope-makakoo` (FR28, FR29, FR30, DEC-10, A13).
 
 use lope_makakoo::{
-    build_context_block, clean_brain_search_output, detect_makakoo, format_review_journal_line, prepend_context_once,
-    query_brain, today_local_journal_filename, write_auto_memory, write_brain_journal, MakakooBridgeError,
-    TopFindingSummary, ENV_AUTOMEMORY, ENV_BIN, ENV_HOME,
+    build_context_block, clean_brain_search_output, detect_makakoo, format_review_journal_line,
+    prepend_context_once, query_brain, today_local_journal_filename, write_auto_memory,
+    write_brain_journal, MakakooBridgeError, TopFindingSummary, ENV_AUTOMEMORY, ENV_BIN, ENV_HOME,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -36,8 +36,14 @@ exit 0
     fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
 
     let mut env = HashMap::new();
-    env.insert(ENV_BIN.to_string(), fake_bin.to_string_lossy().to_string());
-    env.insert(ENV_HOME.to_string(), dir.path().to_string_lossy().to_string());
+    env.insert(
+        ENV_BIN.to_string(),
+        fake_bin.to_string_lossy().to_string(),
+    );
+    env.insert(
+        ENV_HOME.to_string(),
+        dir.path().to_string_lossy().to_string(),
+    );
 
     // 1. ANSI + box table stripped and redacted.
     let res = query_brain("auth", 1200, 30, Some(&env)).unwrap();
@@ -58,7 +64,10 @@ exit 0
     assert!(empty_res.is_empty(), "expected empty for (no hits), got: {empty_res:?}");
     let empty_block = build_context_block("empty-query", &empty_res);
     assert!(empty_block.is_empty(), "expected no block for (no hits), got: {empty_block:?}");
-    assert_eq!(prepend_context_once("Original prompt", &empty_block), "Original prompt");
+    assert_eq!(
+        prepend_context_once("Original prompt", &empty_block),
+        "Original prompt"
+    );
 
     // 4. Budget truncation cuts cleanly on newline boundary.
     let long_input = (0..30)
@@ -74,23 +83,37 @@ fn a13_journal_local_date_locked_append_sync_file_and_unset_home() {
     let dir = tempfile::tempdir().unwrap();
     let sync_log = dir.path().join("sync-args.txt");
     let fake_bin = dir.path().join("fake-makakoo");
-    fs::write(&fake_bin, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n", sync_log.display())).unwrap();
+    fs::write(
+        &fake_bin,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n",
+            sync_log.display()
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
 
     // Unset MAKAKOO_HOME behaves as Python.
     let mut env_no_home = HashMap::new();
-    env_no_home.insert(ENV_BIN.to_string(), fake_bin.to_string_lossy().to_string());
+    env_no_home.insert(
+        ENV_BIN.to_string(),
+        fake_bin.to_string_lossy().to_string(),
+    );
     let err = write_brain_journal("[[Lope]] test", Some(&env_no_home), None).unwrap_err();
     assert_eq!(
         err,
         MakakooBridgeError::NotDetected(
-            "MAKAKOO_HOME is not set or not a directory; cannot read or write the Makakoo Brain".into()
+            "MAKAKOO_HOME is not set or not a directory; cannot read or write the Makakoo Brain"
+                .into()
         )
     );
 
     // Valid MAKAKOO_HOME: local date, `- ` bullets, exclusive lock, `makakoo sync --file <journal>`.
     let mut env = env_no_home.clone();
-    env.insert(ENV_HOME.to_string(), dir.path().to_string_lossy().to_string());
+    env.insert(
+        ENV_HOME.to_string(),
+        dir.path().to_string_lossy().to_string(),
+    );
 
     let bullet = format_review_journal_line(
         "src/auth.rs",
@@ -106,7 +129,10 @@ fn a13_journal_local_date_locked_append_sync_file_and_unset_home() {
         Some("abc123def456"),
     );
     let journal_path = write_brain_journal(&bullet, Some(&env), None).unwrap();
-    assert_eq!(journal_path.file_name().unwrap().to_str().unwrap(), today_local_journal_filename());
+    assert_eq!(
+        journal_path.file_name().unwrap().to_str().unwrap(),
+        today_local_journal_filename()
+    );
     let written = fs::read_to_string(&journal_path).unwrap();
     for line in written.lines().filter(|l| !l.trim().is_empty()) {
         assert!(line.starts_with("- "), "line did not start with '- ': {line}");
@@ -116,14 +142,20 @@ fn a13_journal_local_date_locked_append_sync_file_and_unset_home() {
     assert!(written.contains("Memory hash: `lope:abc123def456`"));
 
     let sync_recorded = fs::read_to_string(&sync_log).unwrap();
-    assert_eq!(sync_recorded.trim(), format!("sync --file {}", journal_path.display()));
+    assert_eq!(
+        sync_recorded.trim(),
+        format!("sync --file {}", journal_path.display())
+    );
 }
 
 #[test]
 fn fr30_auto_memory_gated_and_written() {
     let dir = tempfile::tempdir().unwrap();
     let mut env = HashMap::new();
-    env.insert(ENV_HOME.to_string(), dir.path().to_string_lossy().to_string());
+    env.insert(
+        ENV_HOME.to_string(),
+        dir.path().to_string_lossy().to_string(),
+    );
 
     // Disabled by default.
     let err = write_auto_memory("auth-lesson", "Always parameterize SQL.", Some(&env)).unwrap_err();

@@ -48,7 +48,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FlowConfigError> {
         let rest = &src[pos..];
         let Some(caps) = re.captures(rest) else {
             let ch = rest.chars().next().unwrap_or('?');
-            return Err(FlowConfigError(format!("line {line}: unexpected character {ch:?}")));
+            return Err(FlowConfigError(format!(
+                "line {line}: unexpected character {ch:?}"
+            )));
         };
         let m = caps.get(0).unwrap();
         let text = m.as_str();
@@ -81,15 +83,25 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FlowConfigError> {
         } else {
             TokenKind::Number
         };
-        tokens.push(Token { kind, value: text.to_string(), line });
+        tokens.push(Token {
+            kind,
+            value: text.to_string(),
+            line,
+        });
     }
-    tokens.push(Token { kind: TokenKind::Eof, value: String::new(), line });
+    tokens.push(Token {
+        kind: TokenKind::Eof,
+        value: String::new(),
+        line,
+    });
     Ok(tokens)
 }
 
 fn unquote(val: &str) -> String {
     if val.len() >= 2 && val.starts_with('"') && val.ends_with('"') {
-        val[1..val.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\")
+        val[1..val.len() - 1]
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
     } else {
         val.to_string()
     }
@@ -131,7 +143,10 @@ impl Parser {
         }
         let head = self.peek(0).clone();
         if head.kind != TokenKind::Ident || (head.value != "digraph" && head.value != "graph") {
-            return Err(FlowConfigError(format!("line {}: expected 'digraph', got {:?}", head.line, head.value)));
+            return Err(FlowConfigError(format!(
+                "line {}: expected 'digraph', got {:?}",
+                head.line, head.value
+            )));
         }
         self.next();
 
@@ -160,7 +175,13 @@ impl Parser {
         }
         self.expect(TokenKind::RBrace)?;
 
-        Ok(FlowGraph { name, node_order, nodes, edges, graph_attrs })
+        Ok(FlowGraph {
+            name,
+            node_order,
+            nodes,
+            edges,
+            graph_attrs,
+        })
     }
 
     fn statement(
@@ -203,12 +224,19 @@ impl Parser {
                 }
                 chain.push(unquote(&self.next().value));
             }
-            let attrs = if self.peek(0).kind == TokenKind::LBrack { self.attr_list()? } else { HashMap::new() };
+            let attrs = if self.peek(0).kind == TokenKind::LBrack {
+                self.attr_list()?
+            } else {
+                HashMap::new()
+            };
             for pair in chain.windows(2) {
                 edges.push(FlowEdge {
                     source: pair[0].clone(),
                     target: pair[1].clone(),
-                    condition: attrs.get("condition").or_else(|| attrs.get("when")).cloned(),
+                    condition: attrs
+                        .get("condition")
+                        .or_else(|| attrs.get("when"))
+                        .cloned(),
                     label: attrs.get("label").cloned().unwrap_or_default(),
                     loop_restart: truthy(attrs.get("loop_restart").map(|s| s.as_str())),
                     line: tok.line,
@@ -217,7 +245,11 @@ impl Parser {
             return Ok(());
         }
 
-        let attrs = if self.peek(0).kind == TokenKind::LBrack { self.attr_list()? } else { HashMap::new() };
+        let attrs = if self.peek(0).kind == TokenKind::LBrack {
+            self.attr_list()?
+        } else {
+            HashMap::new()
+        };
         let kind = normalize_kind(
             attrs.get("type").map(|s| s.as_str()).unwrap_or(""),
             attrs.get("shape").map(|s| s.as_str()).unwrap_or(""),
@@ -226,7 +258,15 @@ impl Parser {
             existing.attrs.extend(attrs);
         } else {
             node_order.push(first.clone());
-            nodes.insert(first.clone(), FlowNode { id: first, kind, attrs, line: tok.line });
+            nodes.insert(
+                first.clone(),
+                FlowNode {
+                    id: first,
+                    kind,
+                    attrs,
+                    line: tok.line,
+                },
+            );
         }
         Ok(())
     }
@@ -251,7 +291,10 @@ impl Parser {
             let key = unquote(&self.next().value);
             self.expect(TokenKind::Eq)?;
             let val_tok = self.peek(0).clone();
-            if !matches!(val_tok.kind, TokenKind::Ident | TokenKind::String | TokenKind::Number) {
+            if !matches!(
+                val_tok.kind,
+                TokenKind::Ident | TokenKind::String | TokenKind::Number
+            ) {
                 return Err(FlowConfigError(format!(
                     "line {}: expected value for {key:?}, got {:?}",
                     val_tok.line, val_tok.value
@@ -268,20 +311,30 @@ impl Parser {
 }
 
 pub fn parse_dot(src: &str, base_dir: Option<&Path>) -> Result<FlowGraph, FlowConfigError> {
-    let mut graph = Parser { toks: tokenize(src)?, i: 0 }.parse()?;
+    let mut graph = Parser {
+        toks: tokenize(src)?,
+        i: 0,
+    }
+    .parse()?;
     resolve_prompt_files(&mut graph, base_dir)?;
     Ok(graph)
 }
 
 pub fn load_flow_graph(path: &Path) -> Result<FlowGraph, FlowConfigError> {
     if !path.exists() {
-        return Err(FlowConfigError(format!("workflow file not found: {}", path.display())));
+        return Err(FlowConfigError(format!(
+            "workflow file not found: {}",
+            path.display()
+        )));
     }
     let src = fs::read_to_string(path).map_err(|e| FlowConfigError(e.to_string()))?;
     parse_dot(&src, path.parent())
 }
 
-fn resolve_prompt_files(graph: &mut FlowGraph, base_dir: Option<&Path>) -> Result<(), FlowConfigError> {
+fn resolve_prompt_files(
+    graph: &mut FlowGraph,
+    base_dir: Option<&Path>,
+) -> Result<(), FlowConfigError> {
     let Some(base_dir) = base_dir else {
         return Ok(());
     };
@@ -294,7 +347,10 @@ fn resolve_prompt_files(graph: &mut FlowGraph, base_dir: Option<&Path>) -> Resul
             continue;
         };
         if rel.is_empty() {
-            return Err(FlowConfigError(format!("node {:?}: empty @file reference", node.id)));
+            return Err(FlowConfigError(format!(
+                "node {:?}: empty @file reference",
+                node.id
+            )));
         }
         let rel_path = Path::new(rel);
         if rel_path.is_absolute() {
@@ -304,8 +360,13 @@ fn resolve_prompt_files(graph: &mut FlowGraph, base_dir: Option<&Path>) -> Resul
             )));
         }
         let joined = base.join(rel_path);
-        let target = fs::canonicalize(&joined)
-            .map_err(|_| FlowConfigError(format!("node {:?}: prompt file not found: {}", node.id, joined.display())))?;
+        let target = fs::canonicalize(&joined).map_err(|_| {
+            FlowConfigError(format!(
+                "node {:?}: prompt file not found: {}",
+                node.id,
+                joined.display()
+            ))
+        })?;
         if target != base && !target.starts_with(&base) {
             return Err(FlowConfigError(format!(
                 "node {:?}: @file path escapes the graph directory: {rel:?}",
@@ -313,7 +374,11 @@ fn resolve_prompt_files(graph: &mut FlowGraph, base_dir: Option<&Path>) -> Resul
             )));
         }
         if !target.is_file() {
-            return Err(FlowConfigError(format!("node {:?}: prompt file not found: {}", node.id, target.display())));
+            return Err(FlowConfigError(format!(
+                "node {:?}: prompt file not found: {}",
+                node.id,
+                target.display()
+            )));
         }
         let contents = fs::read_to_string(&target).map_err(|e| FlowConfigError(e.to_string()))?;
         node.attrs.insert("prompt".to_string(), contents);

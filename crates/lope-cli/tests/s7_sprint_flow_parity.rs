@@ -29,11 +29,16 @@ fn s7_cli_surface_and_a11_a15_a16() {
     )
     .unwrap();
 
-    let val_out = Command::new(lope).args(["flow", "validate", dot_path.to_str().unwrap()]).output().unwrap();
+    let val_out = Command::new(lope)
+        .args(["flow", "validate", dot_path.to_str().unwrap()])
+        .output()
+        .unwrap();
     assert!(val_out.status.success());
 
-    let ren_out =
-        Command::new(lope).args(["flow", "render", dot_path.to_str().unwrap(), "-T", "dot"]).output().unwrap();
+    let ren_out = Command::new(lope)
+        .args(["flow", "render", dot_path.to_str().unwrap(), "-T", "dot"])
+        .output()
+        .unwrap();
     assert!(ren_out.status.success());
     assert!(String::from_utf8_lossy(&ren_out.stdout).contains("digraph demo"));
 
@@ -52,7 +57,11 @@ fn s7_cli_surface_and_a11_a15_a16() {
         .args(["check"])
         .output()
         .unwrap();
-    assert_eq!(untrusted.status.code(), Some(3), "G7: untrusted gate must fail closed with exit 3");
+    assert_eq!(
+        untrusted.status.code(),
+        Some(3),
+        "G7: untrusted gate must fail closed with exit 3"
+    );
 
     let trusted = Command::new(lope)
         .current_dir(tmp.path())
@@ -72,14 +81,21 @@ fn s7_cli_surface_and_a11_a15_a16() {
 
     // 3. A15: audit on incomplete SPRINT.md reports cleanly
     let sprint_md = tmp.path().join("SPRINT.md");
-    fs::write(&sprint_md, "# SPRINT-T\n\n## Origin\nT\n\n## Phases\n\n### Phase 1: p1\n**Goal:** G\n").unwrap();
+    fs::write(
+        &sprint_md,
+        "# SPRINT-T\n\n## Origin\nT\n\n## Phases\n\n### Phase 1: p1\n**Goal:** G\n",
+    )
+    .unwrap();
     let audit_out = Command::new(lope)
         .current_dir(tmp.path())
         .env("LOPE_HOME", tmp.path().join("home"))
         .args(["audit", sprint_md.to_str().unwrap(), "--no-journal"])
         .output()
         .unwrap();
-    assert!(audit_out.status.success(), "audit exits 0 on valid sprint doc even when phases are unrun");
+    assert!(
+        audit_out.status.success(),
+        "audit exits 0 on valid sprint doc even when phases are unrun"
+    );
     let audit_txt = String::from_utf8_lossy(&audit_out.stdout);
     assert!(audit_txt.contains("Sprint: SPRINT-T"));
     assert!(audit_txt.contains("Overall: OK"));
@@ -106,7 +122,11 @@ fn s7_execute_manual_eof_exits_3() {
     )
     .unwrap();
     let sprint_md = tmp.path().join("SPRINT.md");
-    fs::write(&sprint_md, "# SPRINT-M\n\n## Origin\nM\n\n## Phases\n\n### Phase 1: p1\n**Goal:** G\n").unwrap();
+    fs::write(
+        &sprint_md,
+        "# SPRINT-M\n\n## Origin\nM\n\n## Phases\n\n### Phase 1: p1\n**Goal:** G\n",
+    )
+    .unwrap();
 
     let out = Command::new(lope)
         .current_dir(tmp.path())
@@ -115,9 +135,15 @@ fn s7_execute_manual_eof_exits_3() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(3), "manual EOF must exit 3; stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "manual EOF must exit 3; stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("--manual mode requires an interactive stdin"),
+        String::from_utf8_lossy(&out.stderr)
+            .contains("--manual mode requires an interactive stdin"),
         "missing EOF message: {}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -153,7 +179,11 @@ fn s7_codex_writer_gets_workspace_write_while_validator_stays_readonly() {
     .unwrap();
 
     let sprint_md = root_dir.join("SPRINT.md");
-    fs::write(&sprint_md, "# SPRINT-C\n\n## Origin\nC\n\n## Phases\n\n### Phase 1: p1\n**Goal:** G\n").unwrap();
+    fs::write(
+        &sprint_md,
+        "# SPRINT-C\n\n## Origin\nC\n\n## Phases\n\n### Phase 1: p1\n**Goal:** G\n",
+    )
+    .unwrap();
 
     let path_env = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin_dir.display());
     let out = Command::new(lope)
@@ -162,7 +192,14 @@ fn s7_codex_writer_gets_workspace_write_while_validator_stays_readonly() {
         .env("LOPE_SELF_HEAL", "0")
         .env("PATH", path_env)
         .env_remove("LOPE_IMPLEMENTATION_DEPTH")
-        .args(["implement", sprint_md.to_str().unwrap(), "--agents", "codex", "--escalate-to", "codex"])
+        .args([
+            "implement",
+            sprint_md.to_str().unwrap(),
+            "--agents",
+            "codex",
+            "--escalate-to",
+            "codex",
+        ])
         .output()
         .unwrap();
     assert!(
@@ -173,7 +210,10 @@ fn s7_codex_writer_gets_workspace_write_while_validator_stays_readonly() {
     );
     let log = fs::read_to_string(&log_path).unwrap();
     let lines: Vec<&str> = log.lines().collect();
-    assert!(lines.len() >= 2, "expected writer + validator codex calls, got:\n{log}");
+    assert!(
+        lines.len() >= 2,
+        "expected writer + validator codex calls, got:\n{log}"
+    );
     assert!(
         lines[0].contains("-s workspace-write") && lines[0].contains("DEPTH:1"),
         "writer call must pass workspace-write and DEPTH:1, got: {}",
@@ -264,8 +304,11 @@ fi
     .unwrap();
 
     let sprint_md = root.join("SPRINT.md");
-    fs::write(&sprint_md, "# SPRINT-HEAL\n\n## Origin\nHeal\n\n## Phases\n\n### Phase 1: fix\n**Goal:** Repair\n")
-        .unwrap();
+    fs::write(
+        &sprint_md,
+        "# SPRINT-HEAL\n\n## Origin\nHeal\n\n## Phases\n\n### Phase 1: fix\n**Goal:** Repair\n",
+    )
+    .unwrap();
 
     let out = Command::new(lope)
         .current_dir(&root)
@@ -279,13 +322,22 @@ fi
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "lope execute with LOPE_SELF_HEAL=1 failed:\nstdout={stdout}\nstderr={stderr}");
-    assert!(stdout.contains("self-heal succeeded"), "expected self-heal retry banner in stdout:\n{stdout}");
+    assert!(
+        out.status.success(),
+        "lope execute with LOPE_SELF_HEAL=1 failed:\nstdout={stdout}\nstderr={stderr}"
+    );
+    assert!(
+        stdout.contains("self-heal succeeded"),
+        "expected self-heal retry banner in stdout:\n{stdout}"
+    );
     let cfg_txt = fs::read_to_string(lope_home.join("config.json")).unwrap();
     assert!(
         cfg_txt.contains("learned_adapters") && cfg_txt.contains("\"broken\""),
         "config.json should persist learned_adapters.broken:\n{cfg_txt}"
     );
     let journal_txt = fs::read_to_string(lope_home.join("journal.jsonl")).unwrap();
-    assert!(journal_txt.contains("heal_success"), "journal.jsonl should log heal_success:\n{journal_txt}");
+    assert!(
+        journal_txt.contains("heal_success"),
+        "journal.jsonl should log heal_success:\n{journal_txt}"
+    );
 }

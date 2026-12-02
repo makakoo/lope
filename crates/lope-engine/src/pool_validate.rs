@@ -2,7 +2,8 @@
 
 use crate::models::{new_validator_result, PhaseVerdict, ValidatorResult, VerdictStatus};
 use crate::verdict_repair::{
-    build_repair_prompt, evaluate_repair_reply, RepairStatus, DEFAULT_REPAIR_TIMEOUT, ENV_REPAIR_TIMEOUT,
+    build_repair_prompt, evaluate_repair_reply, RepairStatus, DEFAULT_REPAIR_TIMEOUT,
+    ENV_REPAIR_TIMEOUT,
 };
 use lope_providers::budget::Context;
 use lope_providers::generic::Validator;
@@ -55,7 +56,13 @@ pub fn validate_one(
                         .unwrap_or(DEFAULT_REPAIR_TIMEOUT)
                         .min(timeout.max(1.0));
                     res.repair_attempted = true;
-                    match invoke_generate(validator, &repair_prompt, repair_timeout, ctx, Some("verdict_repair")) {
+                    match invoke_generate(
+                        validator,
+                        &repair_prompt,
+                        repair_timeout,
+                        ctx,
+                        Some("verdict_repair"),
+                    ) {
                         Ok(repair_raw) => {
                             let outcome = evaluate_repair_reply(&repair_raw, validator.name(), elapsed);
                             res.repair_status = Some(outcome.status.as_str().to_string());
@@ -79,13 +86,28 @@ pub fn validate_one(
     }
 }
 
-pub fn pool_validate(pool: &Pool, prompt: &str, timeout: f64, ctx: Option<&Context>, stage: &str) -> ValidatorResult {
+pub fn pool_validate(
+    pool: &Pool,
+    prompt: &str,
+    timeout: f64,
+    ctx: Option<&Context>,
+    stage: &str,
+) -> ValidatorResult {
     let mut healer = crate::healer::SelfHealer::new();
     if pool.ensemble {
-        let available: Vec<_> = pool.validators.iter().filter(|v| v.available()).cloned().collect();
+        let available: Vec<_> = pool
+            .validators
+            .iter()
+            .filter(|v| v.available())
+            .cloned()
+            .collect();
         if available.is_empty() {
             let names: Vec<_> = pool.validators.iter().map(|v| v.name()).collect();
-            return infra_error("ensemble", &format!("no validators available in pool: {names:?}"), 0.0);
+            return infra_error(
+                "ensemble",
+                &format!("no validators available in pool: {names:?}"),
+                0.0,
+            );
         }
 
         let mut results = if pool.parallel && available.len() > 1 {
@@ -106,7 +128,10 @@ pub fn pool_validate(pool: &Pool, prompt: &str, timeout: f64, ctx: Option<&Conte
                     .collect::<Vec<_>>()
             })
         } else {
-            available.iter().map(|v| validate_one(v.as_ref(), prompt, timeout, ctx, stage)).collect()
+            available
+                .iter()
+                .map(|v| validate_one(v.as_ref(), prompt, timeout, ctx, stage))
+                .collect()
         };
 
         for r in &mut results {
@@ -125,7 +150,11 @@ pub fn pool_validate(pool: &Pool, prompt: &str, timeout: f64, ctx: Option<&Conte
             }
         }
 
-        let primary = if pool.primary.is_empty() { None } else { Some(pool.primary.as_str()) };
+        let primary = if pool.primary.is_empty() {
+            None
+        } else {
+            Some(pool.primary.as_str())
+        };
         return synthesize(&results, primary, Some(available.len()));
     }
 
@@ -150,15 +179,30 @@ pub fn pool_validate(pool: &Pool, prompt: &str, timeout: f64, ctx: Option<&Conte
                 res = validate_one(healed.as_ref(), prompt, timeout, ctx, stage);
             }
         }
-        if !matches!(res.verdict.status, VerdictStatus::InfraError | VerdictStatus::Inconclusive) {
+        if !matches!(
+            res.verdict.status,
+            VerdictStatus::InfraError | VerdictStatus::Inconclusive
+        ) {
             return res;
         }
-        last_error = if res.error.is_empty() { res.verdict.rationale.clone() } else { res.error.clone() };
+        last_error = if res.error.is_empty() {
+            res.verdict.rationale.clone()
+        } else {
+            res.error.clone()
+        };
     }
 
-    let attempt_str = if attempts.is_empty() { "none".to_string() } else { attempts.join(",") };
+    let attempt_str = if attempts.is_empty() {
+        "none".to_string()
+    } else {
+        attempts.join(",")
+    };
     let tail: String = last_error.chars().take(300).collect();
-    infra_error("pool", &format!("all validators exhausted ({attempt_str}). Last error: {tail}"), 0.0)
+    infra_error(
+        "pool",
+        &format!("all validators exhausted ({attempt_str}). Last error: {tail}"),
+        0.0,
+    )
 }
 
 pub fn synthesize(
@@ -171,7 +215,10 @@ pub fn synthesize(
 
     for r in results {
         let is_decisive = r.error.is_empty()
-            && matches!(r.verdict.status, VerdictStatus::Pass | VerdictStatus::NeedsFix | VerdictStatus::Fail)
+            && matches!(
+                r.verdict.status,
+                VerdictStatus::Pass | VerdictStatus::NeedsFix | VerdictStatus::Fail
+            )
             && (!r.raw_response.trim().is_empty() || !r.verdict.rationale.trim().is_empty());
         if is_decisive {
             decisive.push(r);
@@ -196,8 +243,11 @@ pub fn synthesize(
             let head: String = reason.chars().take(160).collect();
             reasons.push(format!("{}: {head}", r.validator_name));
         }
-        let reason_text =
-            if reasons.is_empty() { "no substantive validator output".to_string() } else { reasons.join("; ") };
+        let reason_text = if reasons.is_empty() {
+            "no substantive validator output".to_string()
+        } else {
+            reasons.join("; ")
+        };
         let mut res = new_validator_result(
             "ensemble",
             PhaseVerdict::new(
@@ -217,7 +267,13 @@ pub fn synthesize(
     if decisive.is_empty() {
         let last_err = infra_errors
             .last()
-            .map(|l| if !l.error.is_empty() { l.error.clone() } else { l.verdict.rationale.clone() })
+            .map(|l| {
+                if !l.error.is_empty() {
+                    l.error.clone()
+                } else {
+                    l.verdict.rationale.clone()
+                }
+            })
             .unwrap_or_else(|| "all validators failed".to_string());
         let head: String = last_err.chars().take(300).collect();
         let mut res = new_validator_result(
@@ -253,8 +309,16 @@ pub fn synthesize(
         VerdictStatus::NeedsFix
     };
 
-    let conf_vals: Vec<f64> = decisive.iter().map(|r| r.verdict.confidence).filter(|c| *c > 0.0).collect();
-    let confidence = if conf_vals.is_empty() { 0.0 } else { conf_vals.iter().sum::<f64>() / conf_vals.len() as f64 };
+    let conf_vals: Vec<f64> = decisive
+        .iter()
+        .map(|r| r.verdict.confidence)
+        .filter(|c| *c > 0.0)
+        .collect();
+    let confidence = if conf_vals.is_empty() {
+        0.0
+    } else {
+        conf_vals.iter().sum::<f64>() / conf_vals.len() as f64
+    };
 
     let mut all_fixes = Vec::new();
     let mut seen = HashSet::new();
@@ -270,10 +334,13 @@ pub fn synthesize(
 
     let primary_rationale = primary
         .and_then(|p| {
-            decisive.iter().find(|r| r.validator_name == p && !r.verdict.rationale.is_empty()).map(|r| {
-                let head: String = r.verdict.rationale.chars().take(200).collect();
-                format!(" Primary ({p}): {head}")
-            })
+            decisive
+                .iter()
+                .find(|r| r.validator_name == p && !r.verdict.rationale.is_empty())
+                .map(|r| {
+                    let head: String = r.verdict.rationale.chars().take(200).collect();
+                    format!(" Primary ({p}): {head}")
+                })
         })
         .unwrap_or_default();
 

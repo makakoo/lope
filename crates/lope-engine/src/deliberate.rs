@@ -42,9 +42,9 @@ pub enum DeliberationError {
 impl std::fmt::Display for DeliberationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DeliberationError::Inconclusive(m) | DeliberationError::Value(m) | DeliberationError::Runtime(m) => {
-                f.write_str(m)
-            }
+            DeliberationError::Inconclusive(m)
+            | DeliberationError::Value(m)
+            | DeliberationError::Runtime(m) => f.write_str(m),
         }
     }
 }
@@ -66,11 +66,19 @@ pub struct TemplateSpec {
 
 impl TemplateSpec {
     pub fn required_section_block(&self) -> String {
-        self.sections.iter().map(|s| format!("- {s}")).collect::<Vec<_>>().join("\n")
+        self.sections
+            .iter()
+            .map(|s| format!("- {s}"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     pub fn rubric_block(&self) -> String {
-        self.rubric.iter().map(|item| format!("- {item}")).collect::<Vec<_>>().join("\n")
+        self.rubric
+            .iter()
+            .map(|item| format!("- {item}"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -323,16 +331,27 @@ pub fn anon_label(index: usize) -> String {
     }
     let first = (index / 26) - 1;
     let second = index % 26;
-    format!("Response {}{}", (b'A' + (first % 26) as u8) as char, (b'A' + second as u8) as char)
+    format!(
+        "Response {}{}",
+        (b'A' + (first % 26) as u8) as char,
+        (b'A' + second as u8) as char
+    )
 }
 
 pub fn build_label_map(validators: &[String]) -> BTreeMap<String, String> {
-    validators.iter().enumerate().map(|(i, name)| (name.clone(), anon_label(i))).collect()
+    validators
+        .iter()
+        .enumerate()
+        .map(|(i, name)| (name.clone(), anon_label(i)))
+        .collect()
 }
 
 fn label_for(name: &str, label_map: &BTreeMap<String, String>, anonymous: bool) -> String {
     if anonymous {
-        label_map.get(name).cloned().unwrap_or_else(|| "Response ?".to_string())
+        label_map
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| "Response ?".to_string())
     } else {
         name.to_string()
     }
@@ -341,13 +360,19 @@ fn label_for(name: &str, label_map: &BTreeMap<String, String>, anonymous: bool) 
 pub fn wrap_scenario(scenario: &str) -> Result<String, DeliberationError> {
     let redacted = redact_text(scenario);
     let trimmed = redacted.trim();
-    let body = if trimmed.is_empty() { "(empty scenario)" } else { trimmed };
+    let body = if trimmed.is_empty() {
+        "(empty scenario)"
+    } else {
+        trimmed
+    };
     if body.len() > MAX_SCENARIO_BYTES {
         return Err(DeliberationError::Value(format!(
             "deliberation scenario exceeds {MAX_SCENARIO_BYTES} UTF-8 bytes; provide a smaller lossless scenario brief"
         )));
     }
-    Ok(format!("{SCENARIO_BLOCK_HEADER}\n{body}\n{SCENARIO_BLOCK_FOOTER}\n"))
+    Ok(format!(
+        "{SCENARIO_BLOCK_HEADER}\n{body}\n{SCENARIO_BLOCK_FOOTER}\n"
+    ))
 }
 
 pub fn bounded_text(text: &str, limit: usize) -> String {
@@ -366,7 +391,11 @@ pub fn bounded_text(text: &str, limit: usize) -> String {
     }
     let head_text = std::str::from_utf8(head).unwrap_or("");
 
-    let mut tail = if tail_len > 0 { &raw[raw.len() - tail_len..] } else { &[][..] };
+    let mut tail = if tail_len > 0 {
+        &raw[raw.len() - tail_len..]
+    } else {
+        &[][..]
+    };
     while !tail.is_empty() && std::str::from_utf8(tail).is_err() {
         tail = &tail[1..];
     }
@@ -400,7 +429,10 @@ pub fn peer_block(
     bounded_text(joined.trim_end(), MAX_PEER_BLOCK_BYTES)
 }
 
-pub fn build_position_prompt(template: &TemplateSpec, scenario: &str) -> Result<String, DeliberationError> {
+pub fn build_position_prompt(
+    template: &TemplateSpec,
+    scenario: &str,
+) -> Result<String, DeliberationError> {
     Ok(format!(
         "{}\n\n{}\nRequired sections in your final ADR / PRD / RFC are listed below; your initial position can be looser, but cover them at least in outline:\n{}\n\nBe opinionated. Cite assumptions explicitly. Mark anything you are uncertain about with `Inference:` so the council can challenge it.",
         template.position_intro,
@@ -466,9 +498,11 @@ pub fn parse_rubric_response(text: &str) -> (String, String, Vec<String>) {
     static SEVERITY_RE: OnceLock<Regex> = OnceLock::new();
     static OBJECTION_RE: OnceLock<Regex> = OnceLock::new();
 
-    let verdict_re = VERDICT_RE.get_or_init(|| Regex::new(r"(?im)^\s*VERDICT\s*:\s*(?P<v>PASS|NEEDS_FIX)\b").unwrap());
-    let severity_re = SEVERITY_RE
-        .get_or_init(|| Regex::new(r"(?im)^\s*SEVERITY\s*:\s*(?P<s>low|medium|high|critical|blocker)\b").unwrap());
+    let verdict_re = VERDICT_RE
+        .get_or_init(|| Regex::new(r"(?im)^\s*VERDICT\s*:\s*(?P<v>PASS|NEEDS_FIX)\b").unwrap());
+    let severity_re = SEVERITY_RE.get_or_init(|| {
+        Regex::new(r"(?im)^\s*SEVERITY\s*:\s*(?P<s>low|medium|high|critical|blocker)\b").unwrap()
+    });
     let objection_re = OBJECTION_RE.get_or_init(|| Regex::new(r"(?m)^\s*-\s+(?P<o>.+)$").unwrap());
 
     let redacted = redact_text(text);
@@ -517,9 +551,16 @@ pub fn parse_rubric_response(text: &str) -> (String, String, Vec<String>) {
     (status, severity, objections)
 }
 
-fn require_contributors(turns: &[CouncilTurn], expected: usize, stage: &str) -> Result<(), DeliberationError> {
+fn require_contributors(
+    turns: &[CouncilTurn],
+    expected: usize,
+    stage: &str,
+) -> Result<(), DeliberationError> {
     let required = expected / 2 + 1;
-    let contributors = turns.iter().filter(|t| !t.text.trim().is_empty() && !t.metadata.contains_key("error")).count();
+    let contributors = turns
+        .iter()
+        .filter(|t| !t.text.trim().is_empty() && !t.metadata.contains_key("error"))
+        .count();
     if contributors < required {
         return Err(DeliberationError::Inconclusive(format!(
             "inconclusive: {stage} contributor quorum {contributors}/{required} not met from {expected} validators"
@@ -529,12 +570,14 @@ fn require_contributors(turns: &[CouncilTurn], expected: usize, stage: &str) -> 
 }
 
 fn format_stage_error(err: &str) -> String {
-    let prefixed =
-        if err.starts_with("RuntimeError: ") || err.starts_with("ValueError: ") || err.starts_with("KeyError: ") {
-            err.to_string()
-        } else {
-            format!("RuntimeError: {err}")
-        };
+    let prefixed = if err.starts_with("RuntimeError: ")
+        || err.starts_with("ValueError: ")
+        || err.starts_with("KeyError: ")
+    {
+        err.to_string()
+    } else {
+        format!("RuntimeError: {err}")
+    };
     prefixed.chars().take(300).collect()
 }
 
@@ -570,8 +613,11 @@ where
     }
 
     let workers = validators.len().min(max_workers.max(1));
-    let queue = Arc::new(Mutex::new(validators.iter().cloned().collect::<std::collections::VecDeque<String>>()));
-    let results: Arc<Mutex<BTreeMap<String, (String, String)>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    let queue = Arc::new(Mutex::new(
+        validators.iter().cloned().collect::<std::collections::VecDeque<String>>(),
+    ));
+    let results: Arc<Mutex<BTreeMap<String, (String, String)>>> =
+        Arc::new(Mutex::new(BTreeMap::new()));
 
     std::thread::scope(|s| {
         for _ in 0..workers {
@@ -589,7 +635,10 @@ where
     let mut final_map = BTreeMap::new();
     let guard = results.lock().unwrap();
     for name in validators {
-        let val = guard.get(name).cloned().unwrap_or_else(|| (String::new(), "not scheduled".to_string()));
+        let val = guard
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| (String::new(), "not scheduled".to_string()));
         final_map.insert(name.clone(), val);
     }
     final_map
@@ -608,7 +657,10 @@ pub struct DeliberationOptions<'a> {
     pub max_workers: usize,
 }
 
-pub fn run_deliberation<F>(opts: DeliberationOptions<'_>, generate: F) -> Result<DeliberationRun, DeliberationError>
+pub fn run_deliberation<F>(
+    opts: DeliberationOptions<'_>,
+    generate: F,
+) -> Result<DeliberationRun, DeliberationError>
 where
     F: Fn(&str, &str, u64) -> Result<String, String> + Sync,
 {
@@ -619,11 +671,17 @@ where
         )));
     }
     if opts.validators.is_empty() {
-        return Err(DeliberationError::Value("run_deliberation requires at least one validator".to_string()));
+        return Err(DeliberationError::Value(
+            "run_deliberation requires at least one validator".to_string(),
+        ));
     }
 
     let started_at = utc_iso_seconds();
-    let primary_name = opts.primary.filter(|s| !s.is_empty()).unwrap_or(&opts.validators[0]).to_string();
+    let primary_name = opts
+        .primary
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&opts.validators[0])
+        .to_string();
     if !opts.validators.iter().any(|v| v == &primary_name) {
         return Err(DeliberationError::Value(format!(
             "primary {primary_name:?} is not in validators {:?}",
@@ -669,7 +727,10 @@ where
         let mut critique_prompts = BTreeMap::new();
         for name in opts.validators {
             let pb = peer_block(&positions, &label_map, opts.anonymous, Some(name));
-            critique_prompts.insert(name.clone(), build_critique_prompt(&opts.template, opts.scenario, &pb)?);
+            critique_prompts.insert(
+                name.clone(),
+                build_critique_prompt(&opts.template, opts.scenario, &pb)?,
+            );
         }
         let critique_results = generate_stage(
             opts.validators,
@@ -700,11 +761,21 @@ where
         // --- Phase 4: revisions ---
         let mut revision_prompts = BTreeMap::new();
         for name in opts.validators {
-            let own_position = positions.iter().find(|p| &p.validator == name).map(|p| p.text.as_str()).unwrap_or("");
-            let peer_critiques: Vec<CouncilTurn> = critiques.iter().filter(|c| &c.validator != name).cloned().collect();
+            let own_position = positions
+                .iter()
+                .find(|p| &p.validator == name)
+                .map(|p| p.text.as_str())
+                .unwrap_or("");
+            let peer_critiques: Vec<CouncilTurn> = critiques
+                .iter()
+                .filter(|c| &c.validator != name)
+                .cloned()
+                .collect();
             let received = peer_block(&peer_critiques, &label_map, opts.anonymous, None);
-            revision_prompts
-                .insert(name.clone(), build_revision_prompt(&opts.template, opts.scenario, own_position, &received)?);
+            revision_prompts.insert(
+                name.clone(),
+                build_revision_prompt(&opts.template, opts.scenario, own_position, &received)?,
+            );
         }
         let revision_results = generate_stage(
             opts.validators,
@@ -736,7 +807,8 @@ where
     // --- Phase 5: synthesis (primary only) ---
     let revisions_block = peer_block(&revisions, &label_map, opts.anonymous, None);
     let synthesis_prompt = build_synthesis_prompt(&opts.template, opts.scenario, &revisions_block)?;
-    let raw_synth = generate(&primary_name, &synthesis_prompt, opts.timeout).map_err(DeliberationError::Runtime)?;
+    let raw_synth = generate(&primary_name, &synthesis_prompt, opts.timeout)
+        .map_err(DeliberationError::Runtime)?;
     let synthesis_text = bounded_text(redact_text(&raw_synth).trim(), MAX_TURN_BYTES);
     turns.push(CouncilTurn {
         stage: "synthesis".to_string(),
@@ -842,18 +914,25 @@ where
     Ok(run)
 }
 
-pub fn build_minority_report(rubric: &[RubricVerdict], anonymous: bool, depth: &str) -> String {
-    let objectors: Vec<&RubricVerdict> = rubric.iter().filter(|r| r.status == "NEEDS_FIX").collect();
+pub fn build_minority_report(
+    rubric: &[RubricVerdict],
+    anonymous: bool,
+    depth: &str,
+) -> String {
+    let objectors: Vec<&RubricVerdict> =
+        rubric.iter().filter(|r| r.status == "NEEDS_FIX").collect();
     if objectors.is_empty() {
-        return "# Minority Report\n\nNo council member dissented; the synthesis passed the rubric unanimously.\n"
-            .to_string();
+        return "# Minority Report\n\nNo council member dissented; the synthesis passed the rubric unanimously.\n".to_string();
     }
 
     let keep: Vec<&RubricVerdict> = if depth == "deep" {
         objectors.clone()
     } else {
-        let high: Vec<&RubricVerdict> =
-            objectors.iter().copied().filter(|r| MINORITY_HIGH_SEVERITY.contains(&r.severity.as_str())).collect();
+        let high: Vec<&RubricVerdict> = objectors
+            .iter()
+            .copied()
+            .filter(|r| MINORITY_HIGH_SEVERITY.contains(&r.severity.as_str()))
+            .collect();
         if high.is_empty() {
             vec![objectors[0]]
         } else {
@@ -864,12 +943,20 @@ pub fn build_minority_report(rubric: &[RubricVerdict], anonymous: bool, depth: &
     let mut lines = vec![
         "# Minority Report".to_string(),
         String::new(),
-        format!("Council reported {} dissenting verdict(s); {} preserved here.", objectors.len(), keep.len()),
+        format!(
+            "Council reported {} dissenting verdict(s); {} preserved here.",
+            objectors.len(),
+            keep.len()
+        ),
         String::new(),
     ];
 
     for entry in keep {
-        let who = if anonymous { entry.label.as_deref().unwrap_or(&entry.validator) } else { &entry.validator };
+        let who = if anonymous {
+            entry.label.as_deref().unwrap_or(&entry.validator)
+        } else {
+            &entry.validator
+        };
         lines.push(format!("## {who} — {}", entry.severity.to_ascii_uppercase()));
         if !entry.objections.is_empty() {
             for obj in &entry.objections {
@@ -936,10 +1023,17 @@ pub fn write_run(run: &DeliberationRun, output_dir: &Path) -> std::io::Result<Pa
             }
         }
         let cleaned = cleaned.trim_matches('-').to_string();
-        let base = if cleaned.is_empty() { format!("validator-{}", label_to_slug.len() + 1) } else { cleaned };
+        let base = if cleaned.is_empty() {
+            format!("validator-{}", label_to_slug.len() + 1)
+        } else {
+            cleaned
+        };
         let mut suffix = String::new();
         let mut n = 1usize;
-        while label_to_slug.values().any(|v| v == &format!("{base}{suffix}")) {
+        while label_to_slug
+            .values()
+            .any(|v| v == &format!("{base}{suffix}"))
+        {
             n += 1;
             suffix = format!("-{n}");
         }
@@ -955,7 +1049,11 @@ pub fn write_run(run: &DeliberationRun, output_dir: &Path) -> std::io::Result<Pa
             "revision" => &rev_dir,
             _ => continue,
         };
-        let key = if run.anonymous { turn.label.as_deref().unwrap_or(&turn.validator) } else { &turn.validator };
+        let key = if run.anonymous {
+            turn.label.as_deref().unwrap_or(&turn.validator)
+        } else {
+            &turn.validator
+        };
         let slug = slug_for(key);
         let target = stage_dir.join(format!("{slug}.md"));
         fs::write(target, format!("{}\n", redact_text(&turn.text)))?;
@@ -963,18 +1061,28 @@ pub fn write_run(run: &DeliberationRun, output_dir: &Path) -> std::io::Result<Pa
 
     let final_dir = output_dir.join("final");
     fs::create_dir_all(&final_dir)?;
-    fs::write(final_dir.join("report.md"), format!("{}\n", redact_text(&run.synthesis)))?;
+    fs::write(
+        final_dir.join("report.md"),
+        format!("{}\n", redact_text(&run.synthesis)),
+    )?;
     fs::write(final_dir.join("minority-report.md"), &run.minority_report)?;
     fs::write(final_dir.join("decision-log.md"), &run.decision_log)?;
 
     let mut trace_lines = String::new();
-    let opts = Opts { sort_keys: true, ..Opts::default() };
+    let opts = Opts {
+        sort_keys: true,
+        ..Opts::default()
+    };
     for turn in &run.turns {
         let mut meta_map = serde_json::Map::new();
         for (k, v) in &turn.metadata {
             meta_map.insert(k.clone(), Value::String(redact_text(v)));
         }
-        let validator_str = if run.anonymous { "(anonymous)" } else { &turn.validator };
+        let validator_str = if run.anonymous {
+            "(anonymous)"
+        } else {
+            &turn.validator
+        };
         let payload = json!({
             "stage": turn.stage,
             "validator": validator_str,
@@ -1004,8 +1112,10 @@ pub fn default_output_dir(template: &TemplateSpec, root: Option<&Path>) -> PathB
 }
 
 fn utc_parts() -> (i64, u32, u32, u32, u32, u32) {
-    let secs =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let days = secs.div_euclid(86400);
     let sod = secs.rem_euclid(86400) as u32;
     let z = days + 719468;
@@ -1062,7 +1172,17 @@ mod tests {
     #[test]
     fn list_and_get_templates_cover_all_six_kinds() {
         let names = list_templates();
-        assert_eq!(names, vec!["adr", "build-vs-buy", "incident-review", "migration-plan", "prd", "rfc"]);
+        assert_eq!(
+            names,
+            vec![
+                "adr",
+                "build-vs-buy",
+                "incident-review",
+                "migration-plan",
+                "prd",
+                "rfc"
+            ]
+        );
         let adr = get_template("ADR").unwrap();
         assert_eq!(adr.name, "adr");
         assert_eq!(adr.title, "Architecture Decision Record");
@@ -1080,8 +1200,9 @@ mod tests {
 
     #[test]
     fn parse_rubric_handles_pass_needs_fix_and_redaction() {
-        let (status, sev, obj) =
-            parse_rubric_response("VERDICT: PASS\nSEVERITY: low\n- minor typo\n- align section header");
+        let (status, sev, obj) = parse_rubric_response(
+            "VERDICT: PASS\nSEVERITY: low\n- minor typo\n- align section header",
+        );
         assert_eq!(status, "PASS");
         assert_eq!(sev, "low");
         assert_eq!(obj, vec!["minor typo", "align section header"]);
@@ -1090,17 +1211,23 @@ mod tests {
         assert_eq!(status2, "NEEDS_FIX");
         assert_eq!(sev2, "medium");
 
-        let (_, sev3, _) = parse_rubric_response("VERDICT: NEEDS_FIX\nSEVERITY: critical\n- blocker issue");
+        let (_, sev3, _) =
+            parse_rubric_response("VERDICT: NEEDS_FIX\nSEVERITY: critical\n- blocker issue");
         assert_eq!(sev3, "high");
 
         let secret = "Bearer abcdefghijklmnopqrstuvwxyz123456";
-        let (_, _, objs) = parse_rubric_response(&format!("VERDICT: NEEDS_FIX\nSEVERITY: high\n- leaks {secret}"));
+        let (_, _, objs) =
+            parse_rubric_response(&format!("VERDICT: NEEDS_FIX\nSEVERITY: high\n- leaks {secret}"));
         assert!(objs.iter().all(|o| !o.contains("abcdefghijklmnop")));
     }
 
     #[test]
     fn run_deliberation_quick_and_standard_stages() {
-        let validators = vec!["claude".to_string(), "gemini".to_string(), "codex".to_string()];
+        let validators = vec![
+            "claude".to_string(),
+            "gemini".to_string(),
+            "codex".to_string(),
+        ];
         let quick = run_deliberation(
             DeliberationOptions {
                 template: get_template("adr").unwrap(),
@@ -1150,7 +1277,11 @@ mod tests {
 
     #[test]
     fn quorum_failure_and_minority_report_and_write_run() {
-        let validators = vec!["claude".to_string(), "gemini".to_string(), "codex".to_string()];
+        let validators = vec![
+            "claude".to_string(),
+            "gemini".to_string(),
+            "codex".to_string(),
+        ];
         let calls = AtomicUsize::new(0);
         let err = run_deliberation(
             DeliberationOptions {
@@ -1216,6 +1347,11 @@ mod tests {
         assert!(out_dir.join("final/report.md").exists());
         assert!(out_dir.join("final/minority-report.md").exists());
         assert!(out_dir.join("final/decision-log.md").exists());
-        assert_eq!(fs::read_dir(out_dir.join("turns/01-positions")).unwrap().count(), 3);
+        assert_eq!(
+            fs::read_dir(out_dir.join("turns/01-positions"))
+                .unwrap()
+                .count(),
+            3
+        );
     }
 }

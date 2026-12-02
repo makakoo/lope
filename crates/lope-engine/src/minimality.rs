@@ -37,7 +37,11 @@ pub fn implementation_directive(value: Option<&str>, domain: Option<&str>) -> St
     if resolved == "off" {
         return String::new();
     }
-    let level = if resolved == "enforce" { "enforced completion contract" } else { "audit guidance" };
+    let level = if resolved == "enforce" {
+        "enforced completion contract"
+    } else {
+        "audit guidance"
+    };
     format!(
         "Minimality discipline ({resolved}, {level}):\n\
 - Understand touched flow before writing.\n\
@@ -49,7 +53,11 @@ pub fn implementation_directive(value: Option<&str>, domain: Option<&str>) -> St
     )
 }
 
-pub fn validator_rubric(value: Option<&str>, stage: Option<&str>, domain: Option<&str>) -> String {
+pub fn validator_rubric(
+    value: Option<&str>,
+    stage: Option<&str>,
+    domain: Option<&str>,
+) -> String {
     let resolved = effective_mode(value, domain);
     if resolved == "off" {
         return String::new();

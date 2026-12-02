@@ -1,6 +1,8 @@
 //! Phase-by-phase execution + two-stage validation loop (`executor.py`, Sprint S7, `FR33`).
 
-use crate::models::{EscalationRequired, ExecutionReport, Phase, PhaseVerdict, Round, SprintDoc, VerdictStatus};
+use crate::models::{
+    EscalationRequired, ExecutionReport, Phase, PhaseVerdict, Round, SprintDoc, VerdictStatus,
+};
 use crate::pool_validate::pool_validate;
 use lope_providers::budget::Context;
 use lope_providers::pool::Pool;
@@ -42,14 +44,26 @@ pub fn build_validation_prompt(
     gate_summary: &str,
     stage_focus: Option<&str>,
 ) -> String {
-    let criteria = phase.criteria.iter().map(|c| format!("- {c}")).collect::<Vec<_>>().join("\n");
-    let artifacts = phase.artifacts.iter().map(|a| format!("- {a}")).collect::<Vec<_>>().join("\n");
+    let criteria = phase
+        .criteria
+        .iter()
+        .map(|c| format!("- {c}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let artifacts = phase
+        .artifacts
+        .iter()
+        .map(|a| format!("- {a}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let files = if impl_res.files_changed.is_empty() {
         "(none reported)".to_string()
     } else {
         impl_res.files_changed.join(", ")
     };
-    let focus_block = stage_focus.map(|f| format!("\nValidation Stage Focus:\n{f}\n")).unwrap_or_default();
+    let focus_block = stage_focus
+        .map(|f| format!("\nValidation Stage Focus:\n{f}\n"))
+        .unwrap_or_default();
     let gate_block = if gate_summary.trim().is_empty() {
         String::new()
     } else {
@@ -70,7 +84,11 @@ Return a `---VERDICT---` ... `---END---` block (PASS, NEEDS_FIX, or FAIL) citing
         phase.name,
         doc.title,
         phase.goal,
-        if impl_res.writer.is_empty() { "implementer" } else { impl_res.writer.as_str() },
+        if impl_res.writer.is_empty() {
+            "implementer"
+        } else {
+            impl_res.writer.as_str()
+        },
         impl_res.summary
     )
 }
@@ -83,7 +101,11 @@ pub struct PhaseExecutor {
 
 impl PhaseExecutor {
     pub fn new(pool: Pool, max_rounds_per_phase: usize, timeout_seconds: f64) -> Self {
-        Self { pool, max_rounds_per_phase: max_rounds_per_phase.max(1), timeout_seconds }
+        Self {
+            pool,
+            max_rounds_per_phase: max_rounds_per_phase.max(1),
+            timeout_seconds,
+        }
     }
 
     pub fn run(
@@ -129,7 +151,10 @@ impl PhaseExecutor {
                     );
                     if round_num >= self.max_rounds_per_phase {
                         return Err(EscalationRequired {
-                            reason: format!("implementation failed on phase {}: {}", phase.index, impl_res.error),
+                            reason: format!(
+                                "implementation failed on phase {}: {}",
+                                phase.index, impl_res.error
+                            ),
                             phase_index: phase.index,
                             phase_name: phase.name,
                             rounds,
@@ -194,7 +219,11 @@ impl PhaseExecutor {
                         continue;
                     }
                     return Err(EscalationRequired {
-                        reason: format!("phase {} validation returned {}", phase.index, v1.status.as_str()),
+                        reason: format!(
+                            "phase {} validation returned {}",
+                            phase.index,
+                            v1.status.as_str()
+                        ),
                         phase_index: phase.index,
                         phase_name: phase.name,
                         rounds,
@@ -220,12 +249,18 @@ impl PhaseExecutor {
                         verdict: Some(v2.clone()),
                     });
                     if v2.status != VerdictStatus::Pass {
-                        if v2.status == VerdictStatus::NeedsFix && round_num < self.max_rounds_per_phase {
+                        if v2.status == VerdictStatus::NeedsFix
+                            && round_num < self.max_rounds_per_phase
+                        {
                             fix_context = Some(v2);
                             continue;
                         }
                         return Err(EscalationRequired {
-                            reason: format!("phase {} quality validation returned {}", phase.index, v2.status.as_str()),
+                            reason: format!(
+                                "phase {} quality validation returned {}",
+                                phase.index,
+                                v2.status.as_str()
+                            ),
                             phase_index: phase.index,
                             phase_name: phase.name,
                             rounds,

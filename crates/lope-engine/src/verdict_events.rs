@@ -16,7 +16,10 @@ pub fn events_enabled(env: Option<&HashMap<String, String>>) -> bool {
         Some(m) => m.get(ENV_DISABLE_EVENTS).cloned().unwrap_or_default(),
         None => std::env::var(ENV_DISABLE_EVENTS).unwrap_or_default(),
     };
-    matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "on" | "true" | "yes"
+    )
 }
 
 pub fn events_disabled(env: Option<&HashMap<String, String>>) -> bool {
@@ -75,8 +78,9 @@ pub fn record_verdict_event(
         return false;
     }
 
-    let category_value =
-        result.parse_error_category.clone().or_else(|| classify_parse_error(result).map(|c| c.as_str().to_string()));
+    let category_value = result.parse_error_category.clone().or_else(|| {
+        classify_parse_error(result).map(|c| c.as_str().to_string())
+    });
     let initial = initial_status
         .map(|s| s.as_str().to_string())
         .or_else(|| result.initial_parse_status.clone())
@@ -89,23 +93,19 @@ pub fn record_verdict_event(
         validator_name: result.validator_name.clone(),
         validator_version: if validator_version.is_empty() { None } else { Some(validator_version.to_string()) },
         rendered_prompt: redact_text(prompt),
-        validation_input_ref: if validation_input_ref.is_empty() {
-            None
-        } else {
-            Some(validation_input_ref.to_string())
-        },
+        validation_input_ref: if validation_input_ref.is_empty() { None } else { Some(validation_input_ref.to_string()) },
         raw_response: redact_text(&result.raw_response),
         initial_parse_status: initial,
         parse_error_category: category_value,
         repair_attempted,
         repair_status: repair_status.map(|s| s.as_str().to_string()),
-        repaired_response: if repaired_response.is_empty() { None } else { Some(redact_text(repaired_response)) },
-        final_verdict: result.verdict.status.as_str().to_string(),
-        candidate_output_ref: if candidate_output_ref.is_empty() {
+        repaired_response: if repaired_response.is_empty() {
             None
         } else {
-            Some(candidate_output_ref.to_string())
+            Some(redact_text(repaired_response))
         },
+        final_verdict: result.verdict.status.as_str().to_string(),
+        candidate_output_ref: if candidate_output_ref.is_empty() { None } else { Some(candidate_output_ref.to_string()) },
         latency_s: Some(latency_s.unwrap_or(result.verdict.duration_seconds)),
         exit_status,
         timed_out,
